@@ -1,0 +1,7 @@
+﻿function init_datepicker() {
+	$('input.datepicker').datetimepicker({
+		format: $('input#datetimepicker_format').val(),
+		locale: $('input#datetimepicker_language').val(),
+		viewMode: $('input#datetimepicker_viewmode').val()
+	});
+}
