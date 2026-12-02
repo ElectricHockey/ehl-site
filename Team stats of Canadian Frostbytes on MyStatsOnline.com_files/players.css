@@ -1,0 +1,142 @@
+table > thead > tr > th.rank_no,
+table > thead > tr > th.order_no,
+table > thead > tr > th.players_name_col,
+table > thead > tr > th.teams_name_col,
+table > thead > tr > th.stat {
+	vertical-align: middle !important;
+	white-space: nowrap;
+}
+
+
+
+.players_name_col {
+	white-space:nowrap;
+}
+
+.players_card_descr_col {
+	vertical-align: top !important;
+	white-space: nowrap;
+}
+
+.teams_name_col {
+	white-space: nowrap;
+}
+
+
+
+
+
+
+
+/* Teams Players stats */
+/* Permet d'afficher seulement logo + l'abbréviation de l'équipe si en petite résolution et que toutes les équipes ont un logo  */
+.team_abbr {
+	display: none;
+}
+.team_name {
+	display: normal;
+}
+.team_logo {
+	width: 30px;
+	height: 30px;
+	mix-blend-mode: multiply;
+}
+
+
+
+/**** Section "Responsive" ****/
+/* col-md */
+@media all and (min-width:992px) and (max-width:1199px) {
+	.players_name_col {
+		max-width: 175px;
+		min-width: 175px;
+		width: 175px;
+		white-space: normal;
+	}
+	.players_card_descr_col {
+		max-width: 250px;
+		min-width: 250px;
+		width: 250px;
+		white-space: normal;
+	}
+	.team_logo {
+		width: 28px;
+		height: 28px;
+	}
+}
+
+/* col-sm */
+@media all and (min-width:768px) and (max-width:991px) {
+	.players_name_col {
+		max-width: 150px;
+		min-width: 150px;
+		width: 150px;
+		white-space: normal;
+	}
+	.players_card_descr_col {
+		max-width: 200px;
+		min-width: 200px;
+		width: 200px;
+		white-space: normal;
+	}
+	.team_logo {
+		width: 25px;
+		height: 25px;
+	}
+}
+
+/* col-xs */
+@media all and (max-width:767px) {
+	.players_name_col {
+		max-width: 100px;
+		min-width: 100px;
+		width: 100px;
+		white-space: normal;
+	}
+	.players_card_descr_col v {
+		max-width: 140px;
+		min-width: 140px;
+		width: 140px;
+		white-space: normal;
+	}
+
+	
+	.team_logo {
+		width: 22px;
+		height: 22px;
+	}
+	table.all-logo .team_abbr {
+		display: inline-block;
+	}
+	table.all-logo .team_name {
+		display: none;
+	}
+}
+
+
+
+
+
+
+
+
+@media (max-width:767px) {
+	.dataTables_wrapper .dataTables_length { float:left; text-align:left; margin:0 0 8px 0; }
+	.dataTables_wrapper .dataTables_filter { float:none; overflow:hidden; text-align:right; margin:0 0 8px 0; }
+	.dataTables_wrapper .dataTables_length label { margin:0; font-size:13px; white-space:nowrap; }
+	.dataTables_wrapper .dataTables_length select { width:auto; display:inline-block; height:30px; padding:2px 4px; font-size:13px; }
+	.dataTables_wrapper .dataTables_filter label { display:block; margin:0; padding-left:10px; }
+	.dataTables_wrapper .dataTables_filter input { display:block; width:100%; height:30px; margin:0; font-size:13px; }
+}
+
+/* Team page header (logo + name + team information) */
+.team-header { display:flex; flex-wrap:wrap; align-items:center; gap:16px 24px; margin-bottom:20px; padding:10px 16px; background:#f5f7f9; border:1px solid #e3e8ec; border-radius:12px; }
+.team-header-id { display:flex; align-items:center; gap:20px; flex:0 1 auto; min-width:0; }
+.team-header-info { display:flex; flex-wrap:wrap; align-items:center; flex:1 1 320px; gap:12px 0; min-width:0; }
+.team-header-item { flex:1 1 140px; min-width:0; padding:0 20px; border-left:1px solid #cfd6dc; overflow-wrap:anywhere; }
+.team-header-label { display:block; font-size:14px; color:#666; }
+.team-header-value { display:block; font-size:18px; font-weight:bold; color:#222; }
+@media (max-width:767px) {
+.team-header-info { flex-basis:100%; }
+.team-header-item:first-child { border-left:0; padding-left:0; }
+}
