@@ -87,6 +87,12 @@ function carouselSortGames(games, order, limit) {
   // Insert right after the brand logo
   const portalLink = nav.querySelector('.nav-portal');
   const brand = nav.querySelector('.brand');
+  if (portalLink) {
+    const mobilePortal = portalLink.cloneNode(true);
+    mobilePortal.className = 'nav-mobile-portal';
+    mobilePortal.textContent = localStorage.getItem('ehl_player_token') ? 'Portal' : 'Sign In';
+    nav.appendChild(mobilePortal);
+  }
   if (brand && brand.nextSibling) nav.insertBefore(switcher, brand.nextSibling);
   else if (portalLink) nav.insertBefore(switcher, portalLink);
   else nav.appendChild(switcher);
