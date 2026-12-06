@@ -29,6 +29,24 @@ test('carousel orders and limits results across both seasons', () => {
   assert.deepEqual(Array.from(ctx.carouselSortGames(games, 1, 2), g => g.id), [1, 2]);
 });
 
+test('mobile sign-in links to the player portal and reflects the session', () => {
+  const snippet = nav.slice(nav.indexOf('  if (portalLink) {'), nav.indexOf('  if (brand && brand.nextSibling)'));
+  for (const [token, expected] of [['', 'Sign In'], ['player-token', 'Portal']]) {
+    const original = { href: 'register.html', cloneNode: () => ({ href: 'register.html' }) };
+    const appended = [];
+    const context = vm.createContext({
+      portalLink: original,
+      localStorage: { getItem: () => token },
+      nav: { appendChild: link => appended.push(link) },
+    });
+    vm.runInContext(snippet, context);
+    assert.equal(appended.length, 1);
+    assert.equal(appended[0].href, 'register.html');
+    assert.equal(appended[0].className, 'nav-mobile-portal');
+    assert.equal(appended[0].textContent, expected);
+  }
+});
+
 test('season records display the season name without a redundant prefix', () => {
   const records = fs.readFileSync(require.resolve('../public/records.js'), 'utf8');
   const context = vm.createContext({ document: { addEventListener() {} } });
