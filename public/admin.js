@@ -38,9 +38,11 @@ function setAdminSeason(id) {
   // Pre-select in game form season dropdown
   const gameSeason = document.getElementById('game-season');
   if (gameSeason && adminSeasonFilter) gameSeason.value = adminSeasonFilter;
-  loadTeams();
+  loadTeams().then(() => loadRoster());
   loadGames();
-  loadRoster();
+  loadRegPlayers();
+  const rosterTab = document.getElementById('admin-tab-roster');
+  if (rosterTab && rosterTab.classList.contains('active')) loadRosterLimits();
   // Reload awards tab if it's currently visible
   const awardsTab = document.getElementById('admin-tab-awards');
   if (awardsTab && awardsTab.classList.contains('active')) loadAwardsTab();
@@ -214,6 +216,7 @@ function showAdminTab(name) {
   );
   const sec = document.getElementById(`admin-tab-${name}`);
   if (sec) sec.classList.add('active');
+  if (name === 'roster') loadRosterLimits();
   if (name === 'records-settings') loadRecordsSettings();
   if (name === 'awards') loadAwardsTab();
   _refreshAdminGlobalSearchIfActive();
@@ -454,6 +457,33 @@ async function demoteGameAdmin(userId, username) {
 
 let allSeasons = [];
 
+function orderSeasonsWithPlayoffs(seasons) {
+  const playoffs = seasons.filter(s => s.is_playoff);
+  const ordered = [], used = new Set();
+  for (const season of seasons.filter(s => !s.is_playoff)) {
+    for (const playoff of playoffs) {
+      if (playoff.parent_season_id === season.id ||
+          (playoff.parent_season_id == null && playoff.name === `${season.name} Playoffs`)) {
+        ordered.push(playoff);
+        used.add(playoff.id);
+      }
+    }
+    ordered.push(season);
+  }
+  ordered.push(...playoffs.filter(s => !used.has(s.id)));
+  return ordered;
+}
+
+function populateMsoRosterSeasonSelect(seasons, league) {
+  const select = document.getElementById('mso-roster-season');
+  if (!select) return;
+  const previous = select.value;
+  const ordered = orderSeasonsWithPlayoffs(seasons.filter(s => s.league_type === league));
+  select.innerHTML = '<option value="">– Select a season –</option>' +
+    ordered.map(s => `<option value="${s.id}">${escAttr(s.name)} (${typeLabel(s.league_type)})</option>`).join('');
+  if (ordered.some(s => String(s.id) === previous)) select.value = previous;
+}
+
 async function loadSeasons() {
   const res = await fetch(`${API}/seasons`, { headers: adminHeaders() });
   allSeasons = await res.json();
@@ -528,12 +558,13 @@ async function loadSeasons() {
   const adminSeasonSel = document.getElementById('admin-season-filter');
   if (adminSeasonSel) {
     const prevVal = adminSeasonSel.value;
+    const workingSeasons = orderSeasonsWithPlayoffs(filtered);
     adminSeasonSel.innerHTML = '<option value="">— All Seasons —</option>' +
-      regularSeasons.map(s => `<option value="${s.id}">${s.name}</option>`).join('');
+      workingSeasons.map(s => `<option value="${s.id}">${escAttr(s.name)}</option>`).join('');
     // Restore selection if the season still exists
-    if (prevVal && regularSeasons.find(s => String(s.id) === prevVal)) {
+    if (prevVal && workingSeasons.find(s => String(s.id) === prevVal)) {
       adminSeasonSel.value = prevVal;
-    } else if (adminSeasonFilter && regularSeasons.find(s => s.id === adminSeasonFilter)) {
+    } else if (adminSeasonFilter && workingSeasons.find(s => s.id === adminSeasonFilter)) {
       adminSeasonSel.value = adminSeasonFilter;
     }
   }
@@ -546,6 +577,12 @@ async function loadSeasons() {
       allRegular.map(s => `<option value="${s.id}">${s.name} (${typeLabel(s.league_type)})${s.is_active ? ' ★' : ''}</option>`).join('');
   }
 
+  const tlDest = document.getElementById('tl-dest-season');
+  if (tlDest) {
+    tlDest.innerHTML = '<option value="">– Create new season –</option>' +
+      allSeasons.filter(s => !s.is_playoff).map(s => `<option value="${s.id}">${s.name} (${typeLabel(s.league_type)})${s.is_active ? ' ★' : ''}</option>`).join('');
+  }
+
   const scheduleSeasonSelect = document.getElementById('mso-schedule-season');
   if (scheduleSeasonSelect) {
     const previous = scheduleSeasonSelect.value;
@@ -553,6 +590,8 @@ async function loadSeasons() {
       allSeasons.map(s => `<option value="${s.id}">${escAttr(s.name)} (${typeLabel(s.league_type)})${s.is_playoff ? ' – Playoffs' : ''}</option>`).join('');
     if (allSeasons.some(s => String(s.id) === previous)) scheduleSeasonSelect.value = previous;
   }
+
+  populateMsoRosterSeasonSelect(allSeasons, adminLeagueFilter);
 
   // Populate Schedule (Excel/CSV) import season dropdown
   const xlSeasonSelect = document.getElementById('xl-season-select');
@@ -1177,6 +1216,63 @@ async function swapSelectedSeasonTeam() {
 
 // ── Roster Management ─────────────────────────────────────────────────────
 
+let rosterLimitsLoadVersion = 0;
+
+async function loadRosterLimits() {
+  const version = ++rosterLimitsLoadVersion;
+  const seasonId = adminSeasonFilter;
+  const status = document.getElementById('roster-limits-status');
+  const save = document.getElementById('roster-limits-save');
+  const input = document.getElementById('roster-limit');
+  save.disabled = true;
+  input.value = '';
+  if (!seasonId) {
+    status.textContent = 'Select a season above to edit its roster limit.';
+    return;
+  }
+  status.textContent = 'Loading roster limits…';
+  try {
+    const res = await fetch(`${API}/admin/roster-limits?season_id=${seasonId}&league_type=${encodeURIComponent(adminLeagueFilter)}`, { headers: adminHeaders() });
+    const data = await res.json();
+    if (version !== rosterLimitsLoadVersion) return;
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    input.value = data.limit;
+    status.textContent = '';
+    save.disabled = false;
+  } catch (err) {
+    if (version !== rosterLimitsLoadVersion) return;
+    status.textContent = `Could not load roster limits: ${err.message}`;
+  }
+}
+
+async function saveRosterLimits(event) {
+  event.preventDefault();
+  const seasonId = adminSeasonFilter;
+  const version = rosterLimitsLoadVersion;
+  const status = document.getElementById('roster-limits-status');
+  const save = document.getElementById('roster-limits-save');
+  const rawLimit = document.getElementById('roster-limit').value;
+  const limit = Number(rawLimit);
+  if (!seasonId || !rawLimit || !Number.isInteger(limit) || limit < 1 || limit > 999) {
+    status.textContent = 'Select a season and enter a whole number from 1 to 999.';
+    return;
+  }
+  save.disabled = true;
+  status.textContent = 'Saving roster limits…';
+  try {
+    const res = await fetch(`${API}/admin/roster-limits`, {
+      method: 'POST', headers: adminJsonHeaders(), body: JSON.stringify({ season_id: seasonId, limit }),
+    });
+    const data = await res.json();
+    if (version !== rosterLimitsLoadVersion) return;
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    status.textContent = 'Roster limit saved.';
+  } catch (err) {
+    if (version !== rosterLimitsLoadVersion) return;
+    status.textContent = `Could not save roster limits: ${err.message}`;
+  } finally { if (version === rosterLimitsLoadVersion) save.disabled = false; }
+}
+
 async function loadRoster() {
   const teamId = document.getElementById('roster-team-select').value;
   const body = document.getElementById('roster-body');
@@ -1531,6 +1627,116 @@ function editTeamName(id, currentName, currentAbbrev) {
 let adminPlayers = [];
 let adminPlayerPage = 0;
 let adminPlayerGlobalQuery = '';
+let adminPlayerNameCandidates = [];
+let similarPlayerPairs = [];
+
+function normalizedPlayerName(name) {
+  return String(name || '').normalize('NFKD').replace(/\p{M}/gu, '')
+    .toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+function similarPlayerNames(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const limit = Math.max(a.length, b.length) >= 8 ? 2 : 1;
+  if (Math.min(a.length, b.length) < 5 || Math.abs(a.length - b.length) > limit) return false;
+  let previousPrevious = null;
+  let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) {
+      row[j] = Math.min(row[j - 1] + 1, previous[j] + 1, previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        row[j] = Math.min(row[j], previousPrevious[j - 2] + 1);
+      }
+    }
+    previousPrevious = previous;
+    previous = row;
+  }
+  return previous[b.length] <= limit;
+}
+
+function findSimilarPlayers(players) {
+  const entries = players.map(player => {
+    const name = normalizedPlayerName(player.name);
+    const counts = new Map();
+    for (let i = 0; i < name.length; i++) counts.set(name[i], (counts.get(name[i]) || 0) + 1);
+    return { player, name, counts };
+  });
+  const pairs = [];
+  for (let i = 0; i < entries.length; i++) {
+    for (let j = i + 1; j < entries.length; j++) {
+      const a = entries[i], b = entries[j];
+      const max = Math.max(a.name.length, b.name.length);
+      const limit = max >= 8 ? 2 : 1;
+      if (a.name !== b.name && (Math.min(a.name.length, b.name.length) < 5 || Math.abs(a.name.length - b.name.length) > limit)) continue;
+      let common = 0;
+      for (const [char, count] of a.counts) common += Math.min(count, b.counts.get(char) || 0);
+      if (max - common <= limit && similarPlayerNames(a.name, b.name)) {
+        pairs.push([a.player, b.player]);
+      }
+    }
+  }
+  return pairs;
+}
+
+function renderSimilarPlayers() {
+  const panel = document.getElementById('admin-player-duplicates');
+  if (!panel || panel.hidden) return;
+  const pairs = similarPlayerPairs = findSimilarPlayers(adminPlayerNameCandidates);
+  const describe = player => `${escAttr(player.name)} <span style="color:#8b949e;">(${player.id ? `ID ${Number(player.id)}` : 'statistics name'})</span>`;
+  panel.innerHTML = `<h3>Possible duplicate or similar names</h3>
+    <p style="color:#8b949e;font-size:0.85rem;">Review each suggestion carefully; similar names may belong to different people. Choose which name or record to keep before merging.</p>
+    ${pairs.length ? `<p>${pairs.length} possible ${pairs.length === 1 ? 'match' : 'matches'}</p><ul class="similar-player-list">${pairs.map((pair, i) => `<li><span>${describe(pair[0])} &mdash; ${describe(pair[1])}</span><label>Keep <select id="similar-player-keep-${i}" aria-label="Player to keep for match ${i + 1}"><option value="">Select player to keep</option><option value="0">${describeOption(pair[0])}</option><option value="1">${describeOption(pair[1])}</option></select></label><button type="button" class="btn-danger" onclick="mergeSimilarPlayers(${i}, this)">Merge</button></li>`).join('')}</ul>`
+      : '<p>No similar names found.</p>'}`;
+}
+
+function describeOption(player) {
+  return `${escAttr(player.name)} (${player.id ? `ID ${Number(player.id)}` : 'statistics name'})`;
+}
+
+async function mergeSimilarPlayers(index, button) {
+  const pair = similarPlayerPairs[index];
+  const selection = document.getElementById(`similar-player-keep-${index}`).value;
+  if (!pair || !['0', '1'].includes(selection)) { alert('Select which player or name to keep.'); return; }
+  const target = pair[Number(selection)];
+  const source = pair[1 - Number(selection)];
+  const label = player => `${player.name}${player.id ? ` (ID ${player.id})` : ' (statistics name)'}`;
+  const rosterConflict = Boolean(source.is_rostered && target.is_rostered && source.team_id && target.team_id && source.team_id !== target.team_id);
+  const rosterWarning = rosterConflict
+    ? `\n\nBoth records are rostered on different teams. The kept player's current team (${target.team_name || `team ID ${target.team_id}`}) will be kept; the other current roster assignment will be removed.`
+    : '';
+  if (!confirm(`Merge "${label(source)}" into "${label(target)}"?\n\nThe selected target will be kept.${rosterWarning}\n\nThis cannot be undone.`)) return;
+  button.disabled = true;
+  button.textContent = 'Merging…';
+  try {
+    const res = await fetch(`${API}/admin/merge-similar-players`, {
+      method: 'POST',
+      headers: adminJsonHeaders(),
+      body: JSON.stringify({ source_name: source.name, source_id: source.id || null, target_name: target.name, target_id: target.id || null, accept_roster_conflict: rosterConflict }),
+    });
+    const result = await res.json();
+    if (!res.ok) throw new Error(result.error || 'Failed to merge players.');
+    button.textContent = 'Merged. Refreshing…';
+    const refreshed = await loadPlayers();
+    if (!refreshed) { alert('Merge completed, but the player list could not be refreshed.'); return; }
+    alert(`Merged "${label(source)}" into "${label(target)}".`);
+  } catch (error) {
+    alert(`Error merging players: ${error.message}`);
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Merge';
+  }
+}
+
+function toggleSimilarPlayers() {
+  const panel = document.getElementById('admin-player-duplicates');
+  const button = document.getElementById('admin-player-duplicates-toggle');
+  panel.hidden = !panel.hidden;
+  button.setAttribute('aria-expanded', String(!panel.hidden));
+  button.textContent = panel.hidden ? 'Find similar names' : 'Hide similar names';
+  renderSimilarPlayers();
+}
 
 function adminPlayerMatches(player, query) {
   return [player.id, player.number, player.name, player.position, player.discord]
@@ -1547,6 +1753,15 @@ async function loadPlayers() {
     if (!res.ok || !namesRes.ok) throw new Error('Could not load players and statistics names.');
     const players = await res.json();
     const names = await namesRes.json();
+    adminPlayerNameCandidates = players.slice();
+    const exactNames = new Set(players.map(p => p.name.trim()));
+    for (const rawName of names) {
+      const name = (rawName || '').trim();
+      if (name && !exactNames.has(name)) {
+        adminPlayerNameCandidates.push({ name });
+        exactNames.add(name);
+      }
+    }
     const known = new Set(players.map(p => p.name.trim().toLowerCase()));
     for (const rawName of names) {
       const name = (rawName || '').trim();
@@ -1558,6 +1773,7 @@ async function loadPlayers() {
     }
     adminPlayers = players.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
     renderAdminPlayers();
+    renderSimilarPlayers();
     _mergeNames = names.filter(Boolean).sort((a, b) => a.localeCompare(b));
     _renderMergeOptions('merge-player-source');
     _renderMergeOptions('merge-player-target');
@@ -2152,7 +2368,7 @@ function renderAdminSeriesRow(s, pl) {
   const hi   = s.high_seed_name || 'TBD';
   const lo   = s.low_seed_name  || 'TBD';
 
-  return `<div style="display:flex;align-items:center;gap:0.5rem;background:#0d1117;border-radius:6px;padding:0.35rem 0.65rem;">
+  return `<div><div style="display:flex;align-items:center;gap:0.5rem;background:#0d1117;border-radius:6px;padding:0.35rem 0.65rem;flex-wrap:wrap;">
     <input type="number" min="1" value="${s.high_seed_num || ''}" id="high-seed-num-${s.id}"
       title="Edit high-seed number"
       style="width:34px;text-align:center;background:#161b22;border:1px solid #30363d;color:#8b949e;border-radius:4px;padding:0.1rem;font-size:0.78rem;"
@@ -2171,7 +2387,100 @@ function renderAdminSeriesRow(s, pl) {
       style="width:34px;text-align:center;background:#161b22;border:1px solid #30363d;color:#8b949e;border-radius:4px;padding:0.1rem;font-size:0.78rem;"
       onblur="updateSeriesSeeds(${s.id})" onkeydown="if(event.key==='Enter')this.blur()" />
     ${done ? `<span style="font-size:0.75rem;color:#3fb950;margin-left:0.2rem;" title="Series complete">✓</span>` : ''}
-  </div>`;
+    <button class="btn-secondary" type="button" onclick="toggleSeriesGames(${s.id})">Manage games</button>
+  </div><div id="series-games-${s.id}" hidden></div></div>`;
+}
+
+async function toggleSeriesGames(seriesId) {
+  const panel = document.getElementById(`series-games-${seriesId}`);
+  if (!panel.hidden) { panel.hidden = true; return; }
+  panel.hidden = false;
+  await loadSeriesGames(seriesId);
+}
+
+async function loadSeriesGames(seriesId, notice = '') {
+  const panel = document.getElementById(`series-games-${seriesId}`);
+  if (!panel) return;
+  panel.innerHTML = '<p>Loading series games…</p>';
+  try {
+    const response = await fetch(`${API}/playoff-series/${seriesId}/manage-games`, { headers: adminHeaders() });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Could not load series games');
+    const s = data.series;
+    const row = g => {
+      const score = ['complete', 'forfeit'].includes(g.status) ? `${g.home_score} – ${g.away_score}` : 'Scheduled';
+      return `<div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;padding:0.3rem 0;">
+        <label>Game <input type="number" min="1" max="999" value="${g.game_number}" aria-label="Game number for ${escAttr(g.home_team_name)} vs ${escAttr(g.away_team_name)}" style="width:60px;" onchange="numberSeriesGame(${seriesId},${g.id},this.value)" /></label>
+        <a href="game.html?id=${Number(g.id)}">${escAttr(g.date)} ${escAttr(g.game_time || '')}: ${escAttr(g.home_team_name)} vs ${escAttr(g.away_team_name)} (${escAttr(score)})</a>
+        <button type="button" class="btn-secondary" onclick="unlinkSeriesGame(${seriesId},${g.id})">Remove from series</button>
+      </div>`;
+    };
+    const options = data.candidates.map(g => `<option value="${Number(g.id)}" data-regular="${Number(g.season_id) === Number(s.regular_season_id) ? '1' : '0'}">${escAttr(g.date)} ${escAttr(g.game_time || '')} – ${escAttr(g.home_team_name)} vs ${escAttr(g.away_team_name)} (${escAttr(g.status)}${Number(g.season_id) === Number(s.regular_season_id) ? ', regular season' : ', playoffs'})</option>`).join('');
+    panel.innerHTML = `<div style="padding:0.75rem;background:#161b22;border:1px solid #30363d;border-radius:6px;">
+      <p style="font-size:0.85rem;color:#8b949e;">Change a game number to swap with an occupied number. Removing a game only unlinks it; its score and player stats remain in the playoff season.</p>
+      ${notice ? `<p role="status" style="color:#e3b341;">${escAttr(notice)}</p>` : ''}
+      ${data.games.length ? data.games.map(row).join('') : '<p>No games in this series.</p>'}
+      ${data.candidates.length ? `<div style="margin-top:0.75rem;"><label for="series-candidate-${seriesId}">Existing unassigned game</label>
+        <select id="series-candidate-${seriesId}">${options}</select>
+        <button type="button" onclick="linkSeriesGame(${seriesId})">Add to series</button></div>` :
+        '<p style="font-size:0.8rem;color:#8b949e;">No unassigned games between these teams in this season.</p>'}
+      ${s.high_seed_id && s.low_seed_id && s.playoff_season_id ? `<form onsubmit="createSeriesGame(event,${seriesId})" style="display:flex;gap:0.5rem;align-items:end;flex-wrap:wrap;margin-top:0.75rem;">
+        <label>Date <input id="series-date-${seriesId}" type="date" required /></label>
+        <label>Time <input id="series-time-${seriesId}" type="time" /></label>
+        <label>Home <select id="series-home-${seriesId}"><option value="${Number(s.high_seed_id)}">${escAttr(s.high_seed_name)}</option><option value="${Number(s.low_seed_id)}">${escAttr(s.low_seed_name)}</option></select></label>
+        <label>Status <select id="series-status-${seriesId}"><option value="scheduled">Scheduled</option><option value="complete">Final</option></select></label>
+        <label>Home score <input id="series-home-score-${seriesId}" type="number" min="0" max="99" value="0" style="width:60px;" /></label>
+        <label>Away score <input id="series-away-score-${seriesId}" type="number" min="0" max="99" value="0" style="width:60px;" /></label>
+        <button type="submit">Create game</button>
+      </form>` : '<p>Set both teams and link a playoff season before adding games.</p>'}
+    </div>`;
+  } catch (err) {
+    panel.textContent = `Could not load series games: ${err.message}`;
+  }
+}
+
+async function saveSeriesGames(seriesId, body) {
+  const response = await fetch(`${API}/playoff-series/${seriesId}/manage-games`, {
+    method: 'POST', headers: adminJsonHeaders(), body: JSON.stringify(body),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Could not save series games');
+  await loadAdminPlayoffs();
+  const panel = document.getElementById(`series-games-${seriesId}`);
+  if (panel) {
+    panel.hidden = false;
+    await loadSeriesGames(seriesId, data.warning || 'Series games updated.');
+  }
+}
+
+async function numberSeriesGame(seriesId, gameId, number) {
+  try { await saveSeriesGames(seriesId, { action: 'number', game_id: gameId, number: Number(number) }); }
+  catch (err) { alert(err.message); await loadSeriesGames(seriesId); }
+}
+
+async function unlinkSeriesGame(seriesId, gameId) {
+  if (!confirm('Remove this game from the series? The game and its stats will be kept.')) return;
+  try { await saveSeriesGames(seriesId, { action: 'unlink', game_id: gameId }); }
+  catch (err) { alert(err.message); }
+}
+
+async function linkSeriesGame(seriesId) {
+  const select = document.getElementById(`series-candidate-${seriesId}`);
+  const gameId = Number(select.value);
+  const moveFromRegular = select.selectedOptions[0].dataset.regular === '1';
+  if (moveFromRegular && !confirm('Move this game from the regular season to the playoff season? Its stats will move with it and regular-season standings will change.')) return;
+  try { await saveSeriesGames(seriesId, { action: 'link', game_id: gameId, move_from_regular: moveFromRegular }); }
+  catch (err) { alert(err.message); }
+}
+
+async function createSeriesGame(event, seriesId) {
+  event.preventDefault();
+  const value = name => document.getElementById(`series-${name}-${seriesId}`).value;
+  try {
+    await saveSeriesGames(seriesId, { action: 'create', date: value('date'), game_time: value('time'),
+      home_team_id: Number(value('home')), status: value('status'),
+      home_score: Number(value('home-score')), away_score: Number(value('away-score')) });
+  } catch (err) { alert(err.message); }
 }
 
 async function updateSeriesSeeds(seriesId) {
@@ -2550,6 +2859,10 @@ function toggleXlNewSeasonFields() {
 document.addEventListener('DOMContentLoaded', () => {
   const sel = document.getElementById('mso-season-select');
   if (sel) sel.addEventListener('change', toggleMsoNewSeasonFields);
+  const tlSel = document.getElementById('tl-dest-season');
+  if (tlSel) tlSel.addEventListener('change', () => {
+    document.getElementById('tl-new-season-fields').style.display = tlSel.value ? 'none' : '';
+  });
   const xlSel = document.getElementById('xl-season-select');
   if (xlSel) xlSel.addEventListener('change', toggleXlNewSeasonFields);
 
@@ -2567,24 +2880,27 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 });
 
-function showMsoImportStatus(msg, ok) {
-  const el = document.getElementById('mso-import-status');
+function showMsoImportStatus(msg, ok, id) {
+  const el = document.getElementById(id || 'mso-import-status');
   if (!el) return;
   el.style.display = 'block';
-  el.style.background = ok ? 'rgba(63,185,80,0.12)' : 'rgba(248,81,73,0.12)';
-  el.style.border = ok ? '1px solid rgba(63,185,80,0.4)' : '1px solid rgba(248,81,73,0.4)';
-  el.style.color = ok ? '#3fb950' : '#f85149';
+  const color = ok === 'warning' ? '210,153,34' : ok ? '63,185,80' : '248,81,73';
+  el.style.background = `rgba(${color},0.12)`;
+  el.style.border = `1px solid rgba(${color},0.4)`;
+  el.style.color = ok === 'warning' ? '#d29922' : ok ? '#3fb950' : '#f85149';
   el.textContent = msg;
 }
 
-async function sendMsoImport(gamesArray) {
-  const seasonSelect = document.getElementById('mso-season-select');
+async function sendMsoImport(gamesArray, ids, warnings = []) {
+  ids = ids || { select: 'mso-season-select', name: 'mso-season-name', league: 'mso-league-type', status: 'mso-import-status' };
+  const show = (m, ok) => showMsoImportStatus(m, ok, ids.status);
+  const seasonSelect = document.getElementById(ids.select);
   const existingSeasonId = seasonSelect ? seasonSelect.value : '';
-  const seasonName = (document.getElementById('mso-season-name') || {}).value || '';
-  const leagueType = (document.getElementById('mso-league-type') || {}).value || '';
+  const seasonName = (document.getElementById(ids.name) || {}).value || '';
+  const leagueType = (document.getElementById(ids.league) || {}).value || '';
 
   if (!existingSeasonId && !seasonName.trim()) {
-    showMsoImportStatus('❌ Please select an existing season or enter a new season name.', false);
+    show('❌ Please select an existing season or enter a new season name.', false);
     return;
   }
 
@@ -2596,7 +2912,7 @@ async function sendMsoImport(gamesArray) {
     body.league_type = leagueType;
   }
 
-  showMsoImportStatus('⏳ Importing… this may take a moment for large files.', true);
+  show('⏳ Importing… this may take a moment for large files.', true);
   try {
     const res = await fetch('/api/admin/import-mso-json', {
       method: 'POST',
@@ -2607,24 +2923,56 @@ async function sendMsoImport(gamesArray) {
     if (res.ok && json.ok) {
       const s = json.summary || {};
       const MAX_DISPLAYED_ERRORS = 10;
-      let msg = `✅ MSO import complete!\n` +
+      const partial = (s.errors && s.errors.length) || warnings.length;
+      let msg = `${partial ? '⚠️' : '✅'} ${ids.status === 'tl-import-status' ? 'TeamLinkt' : 'MSO'} import complete${partial ? ' with warnings' : ''}!\n` +
         `Season: ${s.season || seasonName}\n` +
         `Teams created: ${s.teams_created}\n` +
-        `Games created: ${s.games_created}  |  Skipped (duplicate): ${s.games_skipped}\n` +
+        `Games created: ${s.games_created}  |  Skipped: ${s.games_skipped}\n` +
         `Games with stats: ${s.stats_imported}\n` +
         `Playoff series created: ${s.playoff_series_created}`;
       if (s.errors && s.errors.length) {
         msg += `\n\nErrors (${s.errors.length}):\n` + s.errors.slice(0, MAX_DISPLAYED_ERRORS).join('\n');
         if (s.errors.length > MAX_DISPLAYED_ERRORS) msg += `\n…and ${s.errors.length - MAX_DISPLAYED_ERRORS} more`;
+        msg += '\nSaved games are skipped on re-import, including games with failed stats.';
       }
-      showMsoImportStatus(msg, true);
+      if (ids.status === 'tl-import-status' && s.games_skipped) {
+        msg += '\n\nExisting games were skipped; their previously saved stats were not changed.';
+      }
+      if (warnings.length) {
+        msg += `\n\nTeamLinkt source warnings (${warnings.length}; listed by event):\n${warnings.join('\n')}`;
+      }
+      show(msg, partial ? 'warning' : true);
       // Refresh seasons list to show any newly created seasons
       if (typeof loadSeasons === 'function') loadSeasons();
     } else {
-      showMsoImportStatus(`❌ Import failed: ${json.error || res.status}`, false);
+      show(`❌ Import failed: ${json.error || res.status}`, false);
     }
   } catch (e) {
-    showMsoImportStatus(`❌ Network error: ${e.message}`, false);
+    show(`❌ Network error: ${e.message}`, false);
+  }
+}
+
+async function runTeamLinktImport() {
+  const ids = { select: 'tl-dest-season', name: 'tl-season-name', league: 'tl-league-type', status: 'tl-import-status' };
+  const show = (m, ok) => showMsoImportStatus(m, ok, ids.status);
+  const btn = document.getElementById('tl-import-btn');
+  const season = document.getElementById('tl-season').value;
+  if (!document.getElementById(ids.select).value && !document.getElementById(ids.name).value.trim()) {
+    show('❌ Choose an existing season or enter a new season name.', false);
+    return;
+  }
+  btn.disabled = true;
+  show('⏳ Reading games and stats from TeamLinkt… this can take a minute.', true);
+  try {
+    const res = await fetch(`/api/admin/teamlinkt/games?season=${encodeURIComponent(season)}`, { headers: adminJsonHeaders() });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || res.status);
+    if (!json.games.length) throw new Error('No games found for that season.');
+    await sendMsoImport(json.games, ids, json.warnings || []);
+  } catch (e) {
+    show(`❌ ${e.message}`, false);
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -2675,6 +3023,80 @@ async function runMsoImportText() {
 }
 
 // ── Excel schedule import ─────────────────────────────────────────────────
+
+let msoRosterPreview = null;
+
+function msoRosterInputs() {
+  const raw = document.getElementById('mso-roster-url').value.trim();
+  const sourceSeason = document.getElementById('mso-roster-source-season').value.trim();
+  const season_id = document.getElementById('mso-roster-season').value;
+  if (!raw || !season_id) throw new Error('Select a destination season and enter a standings URL.');
+  let url;
+  try { url = new URL(raw); } catch { throw new Error('Enter a valid standings URL.'); }
+  if (sourceSeason) {
+    if (!/^\d+$/.test(sourceSeason)) throw new Error('MyStatsOnline season ID must be numeric.');
+    url.searchParams.set('IDSeason', sourceSeason);
+  }
+  if (!url.searchParams.get('IDSeason')) throw new Error('Enter the MyStatsOnline season ID or include IDSeason in the URL.');
+  return { url: url.toString(), season_id };
+}
+
+async function previewMsoRosters() {
+  const status = document.getElementById('mso-roster-status');
+  const previewButton = document.getElementById('mso-roster-preview-btn');
+  const importButton = document.getElementById('mso-roster-import-btn');
+  msoRosterPreview = null;
+  importButton.hidden = true;
+  let input;
+  try { input = msoRosterInputs(); } catch (err) { status.textContent = err.message; return; }
+  previewButton.disabled = true;
+  status.textContent = 'Loading standings and team rosters…';
+  try {
+    const response = await fetch(`${API}/admin/import-mso-rosters`, {
+      method: 'POST', headers: { ...adminHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    msoRosterPreview = { ...input, token: data.token };
+    status.textContent = `Import into: ${data.season}\nMyStatsOnline season: ${data.source_season}\n${data.teams.length} teams; ${data.add} assignments to add, ${data.existing} already assigned.\n\n` +
+      data.teams.map(t => `${t.name} (${t.players.length}): ${t.players.map(p => p.name).join(', ') || 'No players'}`).join('\n') +
+      (data.warnings.length ? `\n\nSkipped / warnings:\n${data.warnings.join('\n')}` : '');
+    importButton.hidden = !data.add;
+  } catch (err) { status.textContent = err.message; }
+  finally { previewButton.disabled = false; }
+}
+
+async function importMsoRosters() {
+  const preview = msoRosterPreview;
+  if (!preview) return;
+  const status = document.getElementById('mso-roster-status');
+  const previewButton = document.getElementById('mso-roster-preview-btn');
+  const importButton = document.getElementById('mso-roster-import-btn');
+  try {
+    const input = msoRosterInputs();
+    if (input.url !== preview.url || input.season_id !== preview.season_id) throw new Error('The URL or season changed; preview again.');
+  } catch (err) { status.textContent = err.message; importButton.hidden = true; msoRosterPreview = null; return; }
+  previewButton.disabled = true;
+  importButton.disabled = true;
+  status.textContent = 'Importing season rosters…';
+  try {
+    const response = await fetch(`${API}/admin/import-mso-rosters`, {
+      method: 'POST', headers: { ...adminHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify(preview),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    status.textContent = `Imported ${data.added} season assignments (${data.created} new players); ${data.existing} already assigned.` +
+      (data.warnings.length ? `\n\nSkipped / warnings:\n${data.warnings.join('\n')}` : '');
+  } catch (err) { status.textContent = `Import failed: ${err.message}`; }
+  finally {
+    msoRosterPreview = null;
+    importButton.hidden = true;
+    importButton.disabled = false;
+    previewButton.disabled = false;
+  }
+}
 
 let msoSchedulePreview = null;
 
@@ -3075,9 +3497,109 @@ async function loadAwardsTab() {
     if (calderEl) calderEl.value = awardsTabData.settings.calder_max_prior_gp;
 
     renderAwardsGrid();
+    loadAwardVotes();
   } catch (e) {
     if (grid) grid.innerHTML = `<p style="color:#f85149;">Failed to load awards: ${e.message}</p>`;
   }
+}
+
+async function loadAwardVotes() {
+  const body = document.getElementById('award-votes-body');
+  const sid = awardsTabData.currentSeasonId;
+  if (!body || !sid) return;
+  try {
+    const res = await fetch(`${API}/admin/award-votes/season/${sid}`, { headers: adminHeaders() });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || 'Failed to load votes');
+    const note = d.season.is_active ? '' : '<p style="color:#d29922;font-size:0.82rem;">This season is not active, so managers cannot vote on it.</p>';
+    body.innerHTML = note + `<div class="award-vote-rules" style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:center;margin-bottom:0.75rem;">
+      <strong>Default voting rules</strong>
+      <label>Min games <input type="number" min="0" max="999" id="av-default-min" value="${d.defaults.min_gp}" style="width:4.5rem;"></label>
+      <label>Auto-close <input type="datetime-local" id="av-default-close" value="${d.defaults.closes_at ? awardLocalInput(d.defaults.closes_at) : ''}"></label>
+      <button onclick="saveAwardVoteDefaults()">Save defaults</button>
+      <span style="color:#8b949e;font-size:0.82rem;">Blank individual fields use these defaults.</span>
+    </div><p style="color:#8b949e;font-size:0.82rem;">${d.voter_count} owner/GM voter(s) with linked accounts.</p>` + d.awards.map(a => {
+      const tally = a.tally.map(t => `<li><strong>${escAttr(t.player_name)}</strong> — ${t.votes} ${t.voters.map(v => `<span style="color:#8b949e;">${escAttr(v.name)}${v.candidate_type === 'goalie' ? ' (Goalie)' : v.candidate_type === 'skater' ? ' (Skater)' : ''} <button onclick="removeAwardVote('${escAttr(a.key)}', ${Number(v.id)})">Remove vote</button></span>`).join(' ')}</li>`).join('');
+      const k = escAttr(a.key);
+      return `<div style="background:#161b22;border:1px solid #30363d;border-radius:8px;padding:0.75rem 1rem;margin-bottom:0.6rem;">
+        <div style="display:flex;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;align-items:center;">
+          <strong>${escAttr(a.name)}</strong>
+          <span style="font-size:0.8rem;color:${a.has_ballot ? (a.is_open ? '#3fb950' : '#d29922') : '#8b949e'};">${a.has_ballot ? (a.is_open ? 'Open' : 'Closed') : 'Not set up'} · ${a.vote_count} vote(s)</span>
+        </div>
+        <div style="display:flex;gap:0.4rem;flex-wrap:wrap;margin:0.5rem 0;">
+          ${a.has_ballot && a.is_open ? `<button onclick="setAwardBallot('${k}', false)">Close</button>` : `<button onclick="setAwardBallot('${k}', true)">${a.has_ballot ? 'Reopen' : 'Create &amp; open'}</button>`}
+          ${a.vote_count ? `<button onclick="applyAwardVotes('${k}')">Apply top vote-getter as winner</button>` : ''}
+          ${a.has_ballot ? `<button onclick="removeAwardBallot('${k}')">Remove ballot</button>` : ''}
+        </div>
+        <div class="award-vote-rules" style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:center;margin-bottom:0.5rem;font-size:0.82rem;color:#8b949e;">
+          <label>Min games override <input type="number" min="0" max="999" id="av-min-${k}" value="${a.min_gp_override == null ? '' : a.min_gp_override}" placeholder="Default" style="width:5rem;"></label>
+          <label>Auto-close override <input type="datetime-local" id="av-close-${k}" value="${a.closes_at_override ? awardLocalInput(a.closes_at_override) : ''}"></label>
+          <button onclick="saveAwardVoteRules('${k}')">Save overrides</button>
+        </div>
+        ${tally ? `<ol class="award-vote-tally" style="margin:0;padding-left:1.2rem;font-size:0.85rem;">${tally}</ol>` : ''}
+      </div>`;
+    }).join('');
+  } catch (e) {
+    body.innerHTML = `<p style="color:#f85149;">${escAttr(e.message)}</p>`;
+  }
+}
+
+async function awardVoteRequest(url, method, payload, okMsg) {
+  const res = await fetch(url, { method, headers: adminJsonHeaders(), body: payload ? JSON.stringify(payload) : undefined });
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok) { showStatus(d.error || 'Request failed', true); return false; }
+  showStatus(okMsg);
+  return d;
+}
+
+function awardLocalInput(iso) {
+  const d = new Date(iso);
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+async function saveAwardVoteRules(key) {
+  const sid = awardsTabData.currentSeasonId;
+  const close = document.getElementById(`av-close-${key}`).value;
+  const payload = {
+    award_key: key,
+    min_gp: document.getElementById(`av-min-${key}`).value === '' ? null : Number(document.getElementById(`av-min-${key}`).value),
+    closes_at: close ? new Date(close).toISOString() : null,
+  };
+  if (await awardVoteRequest(`${API}/admin/award-votes/season/${sid}`, 'POST', payload, 'Voting rules saved')) loadAwardVotes();
+}
+
+async function saveAwardVoteDefaults() {
+  const sid = awardsTabData.currentSeasonId;
+  const min = document.getElementById('av-default-min').value;
+  if (min === '') { showStatus('Enter a default minimum games value', true); return; }
+  const close = document.getElementById('av-default-close').value;
+  const payload = { min_gp: Number(min), closes_at: close ? new Date(close).toISOString() : null };
+  if (await awardVoteRequest(`${API}/admin/award-votes/season/${sid}/defaults`, 'POST', payload, 'Default voting rules saved')) loadAwardVotes();
+}
+
+async function removeAwardVote(key, voteId) {
+  if (!confirm('Remove this vote? The voter can vote again while the ballot is open.')) return;
+  const sid = awardsTabData.currentSeasonId;
+  if (await awardVoteRequest(`${API}/admin/award-votes/season/${sid}/${key}/vote/${voteId}`, 'DELETE', null, 'Vote removed')) loadAwardVotes();
+}
+
+async function setAwardBallot(key, open) {
+  const sid = awardsTabData.currentSeasonId;
+  if (await awardVoteRequest(`${API}/admin/award-votes/season/${sid}`, 'POST', { award_key: key, open }, open ? 'Voting opened' : 'Voting closed')) loadAwardVotes();
+}
+
+async function removeAwardBallot(key) {
+  if (!confirm('Remove this vote and delete all votes cast for it?')) return;
+  const sid = awardsTabData.currentSeasonId;
+  if (await awardVoteRequest(`${API}/admin/award-votes/season/${sid}/${key}`, 'DELETE', null, 'Vote removed')) loadAwardVotes();
+}
+
+async function applyAwardVotes(key) {
+  if (!confirm('Replace the current winner(s) of this award with the top vote-getter(s)?')) return;
+  const sid = awardsTabData.currentSeasonId;
+  const d = await awardVoteRequest(`${API}/admin/award-votes/season/${sid}/${key}/apply`, 'POST', null, 'Winner applied');
+  if (d) { showStatus(`Winner applied: ${d.winners.join(', ')}`); loadAwardsTab(); }
 }
 
 function renderAwardsGrid() {

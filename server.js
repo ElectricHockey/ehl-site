@@ -17,6 +17,7 @@ const eaPenaltyShotStats = require('./public/ea-penalty-shot');
 const GameRating = require('./public/game-rating');
 const { swapSeasonTeam, TeamSwapError } = require('./season-team-swap');
 const { buildSeriesGameSlots, normalizeSlots } = require('./playoff-schedule');
+const { numberSeriesGames, assignSeriesNumber } = require('./playoff-series-games');
 const { pairWinners } = require('./public/playoff-seeding');
 
 const app = express();
@@ -449,7 +450,7 @@ function isOwnerUser(user) {
 
 // ── Discord OAuth2 ─────────────────────────────────────────────────────────
 const DISCORD_CLIENT_ID     = process.env.DISCORD_CLIENT_ID     || '1379545091927965767';
-const DISCORD_CLIENT_SECRET = process.env.DISCORD_CLIENT_SECRET || 'hP2korc5GbEuCkbLPEfxyWLxNk8ql-Y6';
+const DISCORD_CLIENT_SECRET = process.env.DISCORD_CLIENT_SECRET || '';
 // Leave blank to auto-detect from the incoming request (required for Vercel).
 const DISCORD_REDIRECT_URI  = process.env.DISCORD_REDIRECT_URI  || '';
 
@@ -460,9 +461,12 @@ const DISCORD_REDIRECT_URI  = process.env.DISCORD_REDIRECT_URI  || '';
 // storage is needed.
 const DISCORD_STATE_SECRET = process.env.DISCORD_STATE_SECRET
   || process.env.ADMIN_PASSWORD
-  || 'ehl-discord-state-default';
+  || ((!process.env.VERCEL && process.env.NODE_ENV !== 'production' && !process.env.AWS_LAMBDA_FUNCTION_NAME)
+    ? crypto.randomBytes(32).toString('hex') : null);
+if (!DISCORD_STATE_SECRET) console.error('[auth] Set DISCORD_STATE_SECRET to enable authentication in production');
 
 function _signPayload(payload) {
+  if (!DISCORD_STATE_SECRET) throw new Error('DISCORD_STATE_SECRET must be configured for authentication');
   const json = JSON.stringify(payload);
   const b64 = Buffer.from(json).toString('base64url');
   const sig = crypto.createHmac('sha256', DISCORD_STATE_SECRET).update(b64).digest('base64url');
@@ -470,6 +474,7 @@ function _signPayload(payload) {
 }
 
 function _verifyPayload(token) {
+  if (!DISCORD_STATE_SECRET) return null;
   if (!token || typeof token !== 'string' || !token.includes('.')) return null;
   const [b64, sig] = token.split('.');
   const expected = crypto.createHmac('sha256', DISCORD_STATE_SECRET).update(b64).digest('base64url');
@@ -506,12 +511,20 @@ function _verifyAdminToken(token) {
 }
 
 function isLocalDevAutoAdminRequest(req) {
-  if (process.env.VERCEL) return false;
-  if (process.env.LOCAL_DEV_AUTO_ADMIN === '0') return false;
+  if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.NODE_ENV === 'production') return false;
+  if (process.env.LOCAL_DEV_AUTO_ADMIN !== '1') return false;
+  if (req.headers.forwarded || req.headers['x-forwarded-host'] || req.headers['x-forwarded-for'] || req.headers['x-forwarded-proto']) return false;
+  const peer = String(req.socket && req.socket.remoteAddress || '').toLowerCase();
+  if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(peer)) return false;
   const host = String(req.hostname || '').toLowerCase();
-  const fwdHost = String(req.headers['x-forwarded-host'] || '').toLowerCase();
-  const h = host || fwdHost;
-  return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]';
+  if (!['localhost', '127.0.0.1', '::1', '[::1]'].includes(host)) return false;
+  if (req.headers.origin) {
+    try {
+      const origin = new URL(req.headers.origin);
+      if (!['http:', 'https:'].includes(origin.protocol) || origin.host.toLowerCase() !== String(req.headers.host || '').toLowerCase()) return false;
+    } catch { return false; }
+  }
+  return true;
 }
 
 function getLocalDevAdminSession(req) {
@@ -520,15 +533,17 @@ function getLocalDevAdminSession(req) {
 }
 
 function isLocalDevAdminSession(session) {
-  return !!session
-    && Number(session.userId) === 0
-    && session.role === 'owner'
-    && session.username === 'Local Dev';
+  return !!session && Number(session.userId) === 0;
+}
+
+function adminSessionForRequest(req) {
+  const token = req.headers['x-admin-token'];
+  const session = token && _verifyAdminToken(token);
+  return isLocalDevAdminSession(session) && !isLocalDevAutoAdminRequest(req) ? null : session;
 }
 
 function requireAdmin(req, res, next) {
-  const token = req.headers['x-admin-token'];
-  let session = token && _verifyAdminToken(token);
+  let session = adminSessionForRequest(req);
   if (!session) session = getLocalDevAdminSession(req);
   if (!session) return res.status(401).json({ error: 'Admin access required' });
   req.adminSession = session;
@@ -536,8 +551,7 @@ function requireAdmin(req, res, next) {
 }
 
 function requireOwner(req, res, next) {
-  const token = req.headers['x-admin-token'];
-  let session = token && _verifyAdminToken(token);
+  let session = adminSessionForRequest(req);
   if (!session) session = getLocalDevAdminSession(req);
   if (!session || session.role !== 'owner')
     return res.status(403).json({ error: 'Owner access required' });
@@ -593,8 +607,7 @@ app.post('/api/auth/logout', async (req, res) => {
 });
 
 app.get('/api/auth/status', async (req, res) => {
-  const token = req.headers['x-admin-token'];
-  let session = token && _verifyAdminToken(token);
+  let session = adminSessionForRequest(req);
   if (!session) {
     const localDevSession = getLocalDevAdminSession(req);
     if (!localDevSession) return res.json({ loggedIn: false });
@@ -785,8 +798,7 @@ app.patch('/api/users/:id', requireOwner, async (req, res) => {
 app.get('/api/seasons', async (req, res) => {
   const { type } = req.query;
   // Check if requester is an admin (can see disabled seasons)
-  const adminToken = req.headers['x-admin-token'];
-  const isAdmin = !!(adminToken && _verifyAdminToken(adminToken));
+  const isAdmin = !!adminSessionForRequest(req);
   res.vary('X-Admin-Token');
   if (isAdmin) {
     res.set('Cache-Control', 'private, no-store');
@@ -888,6 +900,7 @@ app.delete('/api/seasons/:id', requireOwner, async (req, res) => {
       await tx.prepare('DELETE FROM season_team_conf WHERE season_id = ?').run(seasonId);
       await tx.prepare('DELETE FROM season_cutoffs WHERE season_id = ?').run(seasonId);
       await tx.prepare('DELETE FROM season_rosters WHERE season_id = ?').run(seasonId);
+      await tx.prepare('DELETE FROM settings WHERE key = ?').run(`roster_limit_season_${seasonId}`);
       await tx.prepare('DELETE FROM seasons WHERE id = ?').run(seasonId);
     }
 
@@ -917,6 +930,7 @@ app.delete('/api/seasons/:id', requireOwner, async (req, res) => {
     await tx.prepare('DELETE FROM season_team_conf WHERE season_id = ?').run(req.params.id);
     await tx.prepare('DELETE FROM season_cutoffs WHERE season_id = ?').run(req.params.id);
     await tx.prepare('DELETE FROM season_rosters WHERE season_id = ?').run(req.params.id);
+    await tx.prepare('DELETE FROM settings WHERE key = ?').run(`roster_limit_season_${req.params.id}`);
     await tx.prepare('DELETE FROM seasons WHERE id = ?').run(req.params.id);
   });
 
@@ -1181,6 +1195,76 @@ app.get('/api/admin/player-names', requireAdmin, async (_req, res) => {
   res.json(all);
 });
 
+app.post('/api/admin/merge-similar-players', requireAdmin, async (req, res) => {
+  const { source_name: sourceName, target_name: targetName, source_id: sourceId, target_id: targetId } = req.body;
+  const validId = id => id == null || (Number.isSafeInteger(id) && id > 0);
+  if (typeof sourceName !== 'string' || typeof targetName !== 'string' || !sourceName.trim() || !targetName.trim() ||
+      sourceName !== sourceName.trim() || targetName !== targetName.trim() || !validId(sourceId) || !validId(targetId) ||
+      (sourceName === targetName && (!sourceId || !targetId || sourceId === targetId))) {
+    return res.status(400).json({ error: 'Select two different player records or names.' });
+  }
+  const conflict = message => { const error = new Error(message); error.status = 409; throw error; };
+  try {
+    await db.transaction(async tx => {
+      const sourceRecords = await tx.prepare('SELECT * FROM players WHERE name = ? ORDER BY id FOR UPDATE').all(sourceName);
+      const targetRecords = sourceName === targetName ? sourceRecords : await tx.prepare('SELECT * FROM players WHERE name = ? ORDER BY id FOR UPDATE').all(targetName);
+      const source = sourceId ? sourceRecords.find(p => Number(p.id) === sourceId) : null;
+      const target = targetId ? targetRecords.find(p => Number(p.id) === targetId) : null;
+      if ((sourceId && !source) || (targetId && !target) || (!sourceId && sourceRecords.length) || (!targetId && targetRecords.length)) {
+        conflict('The player list changed. Refresh and select the pair again.');
+      }
+      if (sourceName !== targetName && (sourceRecords.length > 1 || targetRecords.length > 1)) {
+        conflict('More than one player record shares a name in this pair. Resolve those records first.');
+      }
+      if (!sourceId || !targetId) {
+        for (const name of [!sourceId && sourceName, !targetId && targetName].filter(Boolean)) {
+          const exists = await tx.prepare('SELECT player_name FROM game_player_stats WHERE player_name = ? UNION ALL SELECT player_name FROM season_player_stats WHERE player_name = ? LIMIT 1').get(name, name);
+          if (!exists) conflict('A statistics name is no longer available. Refresh and try again.');
+        }
+      }
+      if (source && target) {
+        if (source.user_id && target.user_id && source.user_id !== target.user_id) conflict('These players have different linked accounts. Resolve the account conflict before merging.');
+        if (source.is_rostered && target.is_rostered && source.team_id && target.team_id && source.team_id !== target.team_id &&
+            req.body.accept_roster_conflict !== true) conflict('These players are rostered on different teams. Confirm that the kept player’s current team should be retained.');
+        const conflictingRoster = await tx.prepare(`SELECT s.season_id FROM season_rosters s
+          JOIN season_rosters t ON t.season_id = s.season_id AND t.player_id = ?
+          WHERE s.player_id = ? AND ((s.team_id IS NOT NULL AND t.team_id IS NOT NULL AND s.team_id <> t.team_id)
+            OR (s.role IS NOT NULL AND t.role IS NOT NULL AND s.role <> t.role)) LIMIT 1`).get(target.id, source.id);
+        if (conflictingRoster) conflict(`The players have conflicting roster assignments in season ${conflictingRoster.season_id}. Resolve them before merging.`);
+        await tx.prepare(`INSERT INTO season_rosters (season_id, player_id, team_id, role)
+          SELECT season_id, ?, team_id, role FROM season_rosters WHERE player_id = ?
+          ON CONFLICT (season_id, player_id) DO UPDATE SET
+            team_id = COALESCE(season_rosters.team_id, EXCLUDED.team_id),
+            role = COALESCE(season_rosters.role, EXCLUDED.role)`).run(target.id, source.id);
+        await tx.prepare('DELETE FROM season_rosters WHERE player_id = ?').run(source.id);
+        await tx.prepare('UPDATE players SET user_id = COALESCE(user_id, ?), position = COALESCE(position, ?), number = COALESCE(number, ?), discord = COALESCE(discord, ?), discord_id = COALESCE(discord_id, ?), team_id = CASE WHEN is_rostered = 0 AND ? = 1 THEN COALESCE(?, team_id) ELSE COALESCE(team_id, ?) END, is_rostered = CASE WHEN is_rostered = 1 OR ? = 1 THEN 1 ELSE 0 END WHERE id = ?')
+          .run(source.user_id, source.position, source.number, source.discord, source.discord_id, source.is_rostered, source.team_id, source.team_id, source.is_rostered, target.id);
+        await tx.prepare('DELETE FROM players WHERE id = ?').run(source.id);
+      } else if (source && !target) {
+        await tx.prepare('UPDATE players SET name = ? WHERE id = ?').run(targetName, source.id);
+      }
+      if (sourceName !== targetName) {
+        const sourceUser = await tx.prepare('SELECT id FROM users WHERE username = ?').get(sourceName);
+        const targetUser = await tx.prepare('SELECT id FROM users WHERE username = ?').get(targetName);
+        if (sourceUser && targetUser && sourceUser.id !== targetUser.id) conflict('Both names have user accounts. Resolve the account conflict before merging.');
+        if (sourceUser && !targetUser) await tx.prepare('UPDATE users SET username = ? WHERE id = ?').run(targetName, sourceUser.id);
+        const duplicateAward = await tx.prepare('SELECT s.season_id FROM season_awards s JOIN season_awards t ON t.season_id = s.season_id AND t.award_key = s.award_key WHERE s.player_name = ? AND t.player_name = ? LIMIT 1').get(sourceName, targetName);
+        if (duplicateAward) conflict(`Both names have the same award in season ${duplicateAward.season_id}. Resolve the duplicate award before merging.`);
+        await tx.prepare(`WITH game_stats AS (UPDATE game_player_stats SET player_name = ? WHERE player_name = ? RETURNING 1),
+          season_stats AS (UPDATE season_player_stats SET player_name = ? WHERE player_name = ? RETURNING 1),
+          awards AS (UPDATE season_awards SET player_name = ? WHERE player_name = ? RETURNING 1),
+          player_transactions AS (UPDATE transactions SET player_name = ? WHERE player_name = ? RETURNING 1)
+          SELECT 1`).run(targetName, sourceName, targetName, sourceName, targetName, sourceName, targetName, sourceName);
+      }
+    });
+    res.json({ ok: true });
+  } catch (error) {
+    if (error.status === 409) return res.status(409).json({ error: error.message });
+    console.error('[admin] Failed to merge similar players:', error);
+    res.status(500).json({ error: 'Could not merge players; no changes were saved.' });
+  }
+});
+
 app.post('/api/admin/merge-players', requireAdmin, async (req, res) => {
   const { source_name, target_name } = req.body;
   if (!source_name || !target_name) return res.status(400).json({ error: 'source_name and target_name are required' });
@@ -1281,11 +1365,65 @@ app.delete('/api/teams/:id/gms/:userId', requireTeamRole(['owner']), async (req,
 
 // ── Team roster management ─────────────────────────────────────────────────
 
+async function getActiveRosterSeason(league) {
+  if (!['threes', 'sixes'].includes(league)) return null;
+  return db.prepare('SELECT id, league_type FROM seasons WHERE is_active = 1 AND league_type = ? ORDER BY id DESC LIMIT 1').get(league);
+}
+
+async function getRosterLimit(seasonId, league) {
+  const knownLeague = ['threes', 'sixes'].includes(league);
+  if (!seasonId && !knownLeague) return null;
+  const seasonKey = seasonId ? `roster_limit_season_${seasonId}` : '';
+  const leagueKey = knownLeague ? `roster_limit_${league}` : '';
+  const rows = await db.prepare('SELECT key, value FROM settings WHERE key IN (?, ?)').all(seasonKey, leagueKey);
+  const saved = rows.find(row => row.key === seasonKey) || rows.find(row => row.key === leagueKey);
+  if (!saved) return knownLeague ? (league === 'threes' ? 12 : 20) : null;
+  const value = Number(saved.value);
+  if (!Number.isInteger(value) || value < 1 || value > 999) throw new Error(`Invalid roster limit for ${seasonKey || leagueKey}`);
+  return value;
+}
+
+app.get('/api/admin/roster-limits', requireOwner, async (req, res) => {
+  const seasonId = Number(req.query.season_id);
+  if (!Number.isSafeInteger(seasonId) || seasonId < 1) return res.status(400).json({ error: 'Select a season' });
+  try {
+    const season = await db.prepare('SELECT id, league_type FROM seasons WHERE id = ?').get(seasonId);
+    if (!season) return res.status(404).json({ error: 'Season not found' });
+    const limit = await getRosterLimit(season.id, season.league_type || req.query.league_type);
+    if (limit === null) return res.status(400).json({ error: 'Select a 3’s or 6’s league to use a default limit' });
+    res.json({ season_id: season.id, limit });
+  }
+  catch (err) {
+    console.error('[roster limits] Failed to load:', err);
+    res.status(500).json({ error: 'Could not load roster limits' });
+  }
+});
+
+app.post('/api/admin/roster-limits', requireOwner, async (req, res) => {
+  const { season_id: seasonId, limit } = req.body;
+  if (!Number.isSafeInteger(seasonId) || seasonId < 1 || !Number.isInteger(limit) || limit < 1 || limit > 999) {
+    return res.status(400).json({ error: 'Select a season and enter a whole-number limit from 1 to 999' });
+  }
+  try {
+    const season = await db.prepare('SELECT id, league_type FROM seasons WHERE id = ?').get(seasonId);
+    if (!season) return res.status(404).json({ error: 'Season not found' });
+    await db.prepare(`INSERT INTO settings (key, value) VALUES (?, ?)
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`)
+      .run(`roster_limit_season_${seasonId}`, String(limit));
+    res.json({ season_id: seasonId, limit });
+  } catch (err) {
+    console.error('[roster limits] Failed to save:', err);
+    res.status(500).json({ error: 'Could not save roster limits' });
+  }
+});
+
 async function rosterMaxForTeam(teamId) {
   const team = await db.prepare('SELECT league_type FROM teams WHERE id = ?').get(teamId);
   if (!team) return 20;
-  if (team.league_type === 'threes') return 12;
-  if (team.league_type === 'sixes') return 20;
+  if (team.league_type === 'threes' || team.league_type === 'sixes') {
+    const season = await getActiveRosterSeason(team.league_type);
+    return getRosterLimit(season?.id, team.league_type);
+  }
   return 999; // no limit for untyped teams
 }
 
@@ -1301,9 +1439,14 @@ app.post('/api/teams/:id/roster/offer', requireTeamRole(['owner', 'gm']), async 
   // Already a pending offer from this team?
   const dupOffer = await db.prepare("SELECT id FROM signing_offers WHERE team_id = ? AND user_id = ? AND status = 'pending'").get(req.params.id, user_id);
   if (dupOffer) return res.status(409).json({ error: 'A pending offer already exists for this player' });
-  // Roster limit check (based on current + pending)
-  const count = await db.prepare('SELECT COUNT(*) AS cnt FROM players WHERE team_id = ? AND is_rostered = 1').get(req.params.id).cnt;
-  const max = await rosterMaxForTeam(req.params.id);
+  // Roster limit check against current roster.
+  const count = (await db.prepare('SELECT COUNT(*) AS cnt FROM players WHERE team_id = ? AND is_rostered = 1').get(req.params.id)).cnt;
+  let max;
+  try { max = await rosterMaxForTeam(req.params.id); }
+  catch (err) {
+    console.error('[roster limits] Failed to check offer:', err);
+    return res.status(500).json({ error: 'Could not check roster limit' });
+  }
   if (count >= max) return res.status(400).json({ error: `Roster is full (max ${max})` });
   await db.prepare("INSERT INTO signing_offers (team_id, user_id, offered_by, status) VALUES (?, ?, ?, 'pending')")
     .run(req.params.id, user_id, req.userId);
@@ -1330,8 +1473,13 @@ app.post('/api/players/offers/:id/accept', requirePlayer, async (req, res) => {
   const offer = await db.prepare("SELECT * FROM signing_offers WHERE id = ? AND user_id = ? AND status = 'pending'").get(req.params.id, req.userId);
   if (!offer) return res.status(404).json({ error: 'Offer not found' });
   // Re-check roster limit
-  const count = await db.prepare('SELECT COUNT(*) AS cnt FROM players WHERE team_id = ? AND is_rostered = 1').get(offer.team_id).cnt;
-  const max = await rosterMaxForTeam(offer.team_id);
+  const count = (await db.prepare('SELECT COUNT(*) AS cnt FROM players WHERE team_id = ? AND is_rostered = 1').get(offer.team_id)).cnt;
+  let max;
+  try { max = await rosterMaxForTeam(offer.team_id); }
+  catch (err) {
+    console.error('[roster limits] Failed to check offer:', err);
+    return res.status(500).json({ error: 'Could not check roster limit' });
+  }
   if (count >= max) {
     await db.prepare("UPDATE signing_offers SET status = 'declined' WHERE id = ?").run(offer.id);
     return res.status(400).json({ error: 'Roster is now full; offer cancelled' });
@@ -1582,6 +1730,9 @@ app.get('/api/teams/:id/stats', async (req, res) => {
   const seasonId = req.query.season_id ? Number(req.query.season_id) : null;
   const filterType = !seasonId && req.query.filter_type ? req.query.filter_type : null; // 'regular' | 'playoff'
   const leagueType = ['threes', 'sixes'].includes(req.query.league_type) ? req.query.league_type : null;
+  const rosterSeasonPromise = seasonId
+    ? db.prepare('SELECT id, league_type FROM seasons WHERE id = ?').get(seasonId)
+    : getActiveRosterSeason(leagueType || team.league_type);
 
   let sf, params, rp;
   if (seasonId) {
@@ -1619,11 +1770,9 @@ app.get('/api/teams/:id/stats', async (req, res) => {
       ORDER BY p.name
     `).all(req.params.id, seasonId);
   } else {
-    // If no season specified, try team's active season first, or fallback to current team_id on players
+    // If no season specified, try the active season first, or fallback to current team_id on players.
     rosterPromise = (async () => {
-      const activeSeason = leagueType
-        ? await db.prepare('SELECT id FROM seasons WHERE is_active = 1 AND is_playoff = 0 AND league_type = ? LIMIT 1').get(leagueType)
-        : await db.prepare('SELECT id FROM seasons WHERE is_active = 1 AND is_playoff = 0 LIMIT 1').get();
+      const activeSeason = await rosterSeasonPromise;
       if (activeSeason) {
         const activeRoster = await db.prepare(`
           SELECT p.id, p.name, p.position, p.number, p.user_id, sr.role, u.platform
@@ -1682,9 +1831,7 @@ app.get('/api/teams/:id/stats', async (req, res) => {
     })();
   } else {
     staffPromise = (async () => {
-      const activeSeason = leagueType
-        ? await db.prepare('SELECT id FROM seasons WHERE is_active = 1 AND is_playoff = 0 AND league_type = ? LIMIT 1').get(leagueType)
-        : await db.prepare('SELECT id FROM seasons WHERE is_active = 1 AND is_playoff = 0 LIMIT 1').get();
+      const activeSeason = await rosterSeasonPromise;
       if (activeSeason) {
         const activeStaff = await db.prepare(`
           SELECT
@@ -1737,7 +1884,7 @@ app.get('/api/teams/:id/stats', async (req, res) => {
     })();
   }
 
-  const [roster, skaterStats, goalieStats, recentGames, staff, record, transactions, upcoming] = await Promise.all([
+  const [roster, skaterStats, goalieStats, recentGames, staff, record, transactions, upcoming, rosterLimitResult] = await Promise.all([
     rosterPromise,
     db.prepare(`
       SELECT ${SKATER_SELECT}
@@ -1793,9 +1940,15 @@ app.get('/api/teams/:id/stats', async (req, res) => {
       ${seasonId ? 'AND g.season_id = ?' : leagueType ? 'AND g.season_id IN (SELECT id FROM seasons WHERE league_type = ?)' : ''}
       ORDER BY g.date ASC LIMIT 5
     `).all(...[req.params.id, req.params.id, ...(seasonId ? [seasonId] : leagueType ? [leagueType] : [])]),
+    rosterSeasonPromise.then(season => getRosterLimit(season?.id, season ? (season.league_type || leagueType || team.league_type) : (!seasonId ? (leagueType || team.league_type) : null)))
+    .then(limit => ({ limit })).catch(err => {
+      console.error('[roster limits] Failed to load team limits:', err);
+      return null;
+    }),
   ]);
 
-  res.json({ team, roster, skaterStats, goalieStats, recentGames, staff, record, transactions, upcoming });
+  if (!rosterLimitResult) return res.status(500).json({ error: 'Could not load roster limits' });
+  res.json({ team, roster, skaterStats, goalieStats, recentGames, staff, record, transactions, upcoming, rosterLimit: rosterLimitResult.limit });
 });
 
 // GET /api/teams/:id/seasons – all seasons a team has played at least one game in
@@ -1909,12 +2062,13 @@ app.get('/api/teams/:id/awards', async (req, res) => {
   // Player awards: season_awards rows where the player's name appears on this
   // team's roster in that season (via season_rosters).
   const playerAwards = await db.prepare(
-    'SELECT sa.season_id, sa.award_key, sa.player_name, sa.notes,' +
+    `SELECT sa.season_id, sa.award_key, sa.player_name, ${teamAwardNotesSql()},` +
     ' ad.name AS award_name, ad.image_url AS award_image_url, ad.is_auto,' +
     ' s.name AS season_name, s.league_type, s.sort_order' +
     ' FROM season_awards sa' +
     ' JOIN award_defs ad ON sa.award_key = ad.key' +
     ' JOIN seasons s ON sa.season_id = s.id' +
+    ' LEFT JOIN season_award_teams sat ON sat.season_id = sa.season_id AND sat.award_key = sa.award_key' +
     ' WHERE sa.player_name IN (' +
     '   SELECT p.name FROM players p' +
     '   JOIN season_rosters sr ON sr.player_id = p.id' +
@@ -2206,8 +2360,39 @@ app.post('/api/admin/records-settings', requireOwner, async (req, res) => {
 
 // ── Player record holdings (which records does this player hold) ────────────
 
+const recordsCache = new Map();
+const RECORDS_CACHE_MS = 5 * 60 * 1000;
+
 app.get('/api/players/records/:name', async (req, res) => {
   const name = req.params.name;
+  const cached = recordsCache.get(name);
+  if (cached && Date.now() - cached.at < RECORDS_CACHE_MS) {
+    return res.json(await cached.promise);
+  }
+  const promise = computePlayerRecords(name);
+  recordsCache.set(name, { at: Date.now(), promise });
+  promise.catch(() => recordsCache.delete(name));
+  if (recordsCache.size > 500) recordsCache.delete(recordsCache.keys().next().value);
+  res.json(await promise);
+});
+
+// The record queries scan league-wide stats and don't depend on the player, so share them across players.
+const recordQueryCache = new Map();
+function sharedRecordsDb() {
+  const run = (method, sql, params) => {
+    const key = `${method}|${sql}|${JSON.stringify(params)}`;
+    const hit = recordQueryCache.get(key);
+    if (hit && Date.now() - hit.at < RECORDS_CACHE_MS) return hit.promise;
+    const promise = db.prepare(sql)[method](...params);
+    recordQueryCache.set(key, { at: Date.now(), promise });
+    promise.catch(() => recordQueryCache.delete(key));
+    return promise;
+  };
+  return { prepare: sql => ({ all: (...p) => run('all', sql, p), get: (...p) => run('get', sql, p) }) };
+}
+
+async function computePlayerRecords(name) {
+  const db = sharedRecordsDb();
   const holdings = [];
   const recordChecks = [];
 
@@ -2429,9 +2614,9 @@ app.get('/api/players/records/:name', async (req, res) => {
     }
   }
 
-  holdings.push(...(await runWithConcurrency(recordChecks, 3)).filter(Boolean));
-  res.json({ holdings });
-});
+  holdings.push(...(await runWithConcurrency(recordChecks, 6)).filter(Boolean));
+  return { holdings };
+}
 
 // ── Players ────────────────────────────────────────────────────────────────
 
@@ -2923,7 +3108,7 @@ app.post('/api/games', requireAdmin, async (req, res) => {
   // A result for a series fills the next unplayed slot so games stay in the order entered
   if (psi && gameStatus !== 'scheduled') {
     const slot = await db.prepare(
-      "SELECT id FROM games WHERE playoff_series_id = ? AND status = 'scheduled' ORDER BY date, game_time, id LIMIT 1"
+      "SELECT id FROM games WHERE playoff_series_id = ? AND status = 'scheduled' ORDER BY series_game_number NULLS LAST, date, game_time, id LIMIT 1"
     ).get(psi);
     if (slot) {
       await db.prepare(
@@ -3130,9 +3315,9 @@ app.get('/api/games/:id/stats', async (req, res) => {
     : { home_score: game.home_score, away_score: game.away_score };
   let series = null;
   if (game.playoff_series_id) {
-    const sGames = await db.prepare(
-      'SELECT g.id, g.home_team_id, g.away_team_id, g.home_score, g.away_score, g.status, g.is_forfeit, g.forfeit_winner, pl.series_length FROM games g JOIN playoff_series ps ON g.playoff_series_id = ps.id JOIN playoffs pl ON ps.playoff_id = pl.id WHERE g.playoff_series_id = ? ORDER BY g.date, g.game_time, g.id'
-    ).all(game.playoff_series_id);
+    const sGames = numberSeriesGames(await db.prepare(
+      'SELECT g.id, g.date, g.game_time, g.series_game_number, g.home_team_id, g.away_team_id, g.home_score, g.away_score, g.status, g.is_forfeit, g.forfeit_winner, pl.series_length FROM games g JOIN playoff_series ps ON g.playoff_series_id = ps.id JOIN playoffs pl ON ps.playoff_id = pl.id WHERE g.playoff_series_id = ?'
+    ).all(game.playoff_series_id));
     const idx = sGames.findIndex(g => g.id === game.id);
     if (idx >= 0) {
       const abbr = async id => (await db.prepare('SELECT abbreviation, name FROM teams WHERE id = ?').get(id)) || {};
@@ -3152,7 +3337,7 @@ app.get('/api/games/:id/stats', async (req, res) => {
         const lead = hw > aw ? ha : aa, hi = Math.max(hw, aw), lo = Math.min(hw, aw);
         text = `${label(lead)} ${hi >= need ? 'Wins' : 'Leads'} Series ${hi}-${lo}`;
       }
-      series = { game_number: idx + 1, text };
+      series = { game_number: sGames[idx].game_number, text };
     }
   }
   res.json({
@@ -4097,10 +4282,12 @@ async function getPlayoffBracket(playoffId) {
   const playoff = await db.prepare('SELECT * FROM playoffs WHERE id = ?').get(playoffId);
   if (!playoff) return null;
   const teams = await db.prepare(`
-    SELECT pt.seed, t.id AS team_id, t.name, t.abbreviation, t.logo_url, t.color1, t.color2, t.conference, t.division
+    SELECT pt.seed, t.id AS team_id, t.name, t.abbreviation, t.logo_url, t.color1, t.color2,
+           COALESCE(sc.conference, t.conference) AS conference, COALESCE(sc.division, t.division) AS division
     FROM playoff_teams pt JOIN teams t ON pt.team_id = t.id
+    LEFT JOIN season_team_conf sc ON sc.season_id = ? AND sc.team_id = t.id
     WHERE pt.playoff_id = ? ORDER BY pt.seed
-  `).all(playoffId);
+  `).all(playoff.season_id, playoffId);
 
   const allSeries = await db.prepare(`
     SELECT ps.*,
@@ -4520,13 +4707,13 @@ async function recomputeSeriesWins(seriesId) {
 
   // When a winner is determined, delete any remaining scheduled games in this series
   if (winner_id !== null) {
-    await db.prepare("DELETE FROM games WHERE playoff_series_id = ? AND status = 'scheduled'").run(seriesId);
+    await db.prepare("DELETE FROM games WHERE playoff_series_id = ? AND status = 'scheduled' AND series_game_number IS NULL").run(seriesId);
   }
 }
 
 // GET /api/playoff-series/:id/games – games linked to a series
 app.get('/api/playoff-series/:id/games', async (req, res) => {
-  const games = await db.prepare(`
+  const games = numberSeriesGames(await db.prepare(`
     SELECT g.*,
       ht.name AS home_team_name, ht.logo_url AS home_logo,
       at.name AS away_team_name, at.logo_url AS away_logo
@@ -4534,8 +4721,7 @@ app.get('/api/playoff-series/:id/games', async (req, res) => {
     JOIN teams ht ON g.home_team_id = ht.id
     JOIN teams at ON g.away_team_id = at.id
     WHERE g.playoff_series_id = ?
-    ORDER BY g.date, g.id
-  `).all(req.params.id);
+  `).all(req.params.id));
   for (const g of games) {
     if (g.home_score != null && g.away_score != null && g.status === 'complete' && !g.is_forfeit) {
       const capped = capScoreDifferential(g.home_score, g.away_score);
@@ -4544,6 +4730,117 @@ app.get('/api/playoff-series/:id/games', async (req, res) => {
     }
   }
   res.json(games);
+});
+
+app.get('/api/playoff-series/:id/manage-games', requireOwner, async (req, res) => {
+  try {
+    const series = await db.prepare(`SELECT ps.*, pl.season_id AS regular_season_id, pl.playoff_season_id, pl.series_length,
+      h.name AS high_seed_name, l.name AS low_seed_name
+      FROM playoff_series ps JOIN playoffs pl ON pl.id = ps.playoff_id
+      LEFT JOIN teams h ON h.id = ps.high_seed_id LEFT JOIN teams l ON l.id = ps.low_seed_id
+      WHERE ps.id = ?`).get(req.params.id);
+    if (!series) return res.status(404).json({ error: 'Series not found' });
+    const games = numberSeriesGames(await db.prepare(`SELECT g.*, h.name AS home_team_name, a.name AS away_team_name
+      FROM games g JOIN teams h ON h.id = g.home_team_id JOIN teams a ON a.id = g.away_team_id
+      WHERE g.playoff_series_id = ?`).all(series.id));
+    const candidates = series.playoff_season_id && series.high_seed_id && series.low_seed_id
+      ? await db.prepare(`SELECT g.*, h.name AS home_team_name, a.name AS away_team_name
+          FROM games g JOIN teams h ON h.id = g.home_team_id JOIN teams a ON a.id = g.away_team_id
+          WHERE g.season_id IN (?, ?) AND g.playoff_series_id IS NULL
+            AND ((g.home_team_id = ? AND g.away_team_id = ?) OR (g.home_team_id = ? AND g.away_team_id = ?))
+          ORDER BY g.date, g.game_time, g.id`).all(series.playoff_season_id, series.regular_season_id, series.high_seed_id, series.low_seed_id, series.low_seed_id, series.high_seed_id)
+      : [];
+    res.json({ series, games, candidates });
+  } catch (err) {
+    console.error('[series games] load:', err);
+    res.status(500).json({ error: 'Could not load series games' });
+  }
+});
+
+app.post('/api/playoff-series/:id/manage-games', requireOwner, async (req, res) => {
+  const { action, game_id, number, date, game_time, home_team_id, status, home_score, away_score, move_from_regular } = req.body || {};
+  const fail = (message, code = 400) => { const err = new Error(message); err.status = code; throw err; };
+  if (!['number', 'link', 'unlink', 'create'].includes(action)) return res.status(400).json({ error: 'Invalid action' });
+  try {
+    let warning = '';
+    await db.transaction(async tx => {
+      const series = await tx.prepare(`SELECT ps.*, pl.season_id AS regular_season_id, pl.playoff_season_id, pl.series_length
+        FROM playoff_series ps JOIN playoffs pl ON pl.id = ps.playoff_id
+        WHERE ps.id = ? FOR UPDATE OF ps`).get(req.params.id);
+      if (!series) fail('Series not found', 404);
+      if (!series.high_seed_id || !series.low_seed_id || !series.playoff_season_id) fail('Series needs two teams and a linked playoff season');
+      let games = numberSeriesGames(await tx.prepare('SELECT * FROM games WHERE playoff_series_id = ? FOR UPDATE').all(series.id));
+      let resultsChanged = false;
+      if (action === 'number') {
+        try { games = assignSeriesNumber(games, Number(game_id), Number(number)); }
+        catch (err) { fail(err.message); }
+      } else if (action === 'unlink') {
+        const game = games.find(g => Number(g.id) === Number(game_id));
+        if (!game) fail('Game is not in this series', 404);
+        await tx.prepare('UPDATE games SET playoff_series_id = NULL, series_game_number = NULL WHERE id = ?').run(game.id);
+        games = games.filter(g => g.id !== game.id);
+        resultsChanged = ['complete', 'forfeit'].includes(game.status);
+      } else if (action === 'link') {
+        const game = await tx.prepare('SELECT * FROM games WHERE id = ? FOR UPDATE').get(game_id);
+        if (!game || game.playoff_series_id ||
+            ![Number(series.playoff_season_id), Number(series.regular_season_id)].includes(Number(game.season_id)) ||
+            !((game.home_team_id === series.high_seed_id && game.away_team_id === series.low_seed_id) ||
+              (game.home_team_id === series.low_seed_id && game.away_team_id === series.high_seed_id))) {
+          fail('Game must be unassigned, in this season, and between these two teams', 409);
+        }
+        if (Number(game.season_id) === Number(series.regular_season_id) && move_from_regular !== true) {
+          fail('Confirm moving this game from the regular season to the playoff season', 409);
+        }
+        const gameNumber = games.reduce((max, g) => Math.max(max, g.game_number), 0) + 1;
+        await tx.prepare('UPDATE games SET playoff_series_id = ?, series_game_number = ?, season_id = ? WHERE id = ?')
+          .run(series.id, gameNumber, series.playoff_season_id, game.id);
+        games.push({ ...game, game_number: gameNumber });
+        resultsChanged = ['complete', 'forfeit'].includes(game.status);
+      } else {
+        const validDate = typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+          !Number.isNaN(Date.parse(`${date}T00:00:00Z`)) && new Date(`${date}T00:00:00Z`).toISOString().slice(0, 10) === date;
+        const time = game_time ? parseGameTime(game_time) : null;
+        if (!validDate || (game_time && (!time || Number(time.slice(0, 2)) > 23 || Number(time.slice(3)) > 59))) fail('Enter a valid date and time');
+        if (!['scheduled', 'complete'].includes(status)) fail('Select scheduled or final');
+        const home = Number(home_team_id);
+        if (home !== series.high_seed_id && home !== series.low_seed_id) fail('Select a home team in this series');
+        const away = home === series.high_seed_id ? series.low_seed_id : series.high_seed_id;
+        const hs = Number(home_score), as = Number(away_score);
+        if (status === 'complete' && (!Number.isInteger(hs) || !Number.isInteger(as) || hs < 0 || as < 0 || hs > 99 || as > 99 || hs === as)) fail('Enter valid, non-tied final scores from 0 to 99');
+        const score = status === 'complete' ? capScoreDifferential(hs, as) : { home_score: 0, away_score: 0 };
+        const gameNumber = games.reduce((max, g) => Math.max(max, g.game_number), 0) + 1;
+        const inserted = await tx.prepare(`INSERT INTO games
+          (home_team_id, away_team_id, home_score, away_score, date, game_time, status, season_id, playoff_series_id, series_game_number)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(home, away, score.home_score, score.away_score, date, time, status, series.playoff_season_id, series.id, gameNumber);
+        games.push({ id: inserted.lastInsertRowid, game_number: gameNumber });
+        resultsChanged = status === 'complete';
+      }
+      for (const game of games) {
+        await tx.prepare('UPDATE games SET series_game_number = ? WHERE id = ? AND playoff_series_id = ?').run(game.game_number, game.id, series.id);
+      }
+      if (resultsChanged) {
+        const completed = await tx.prepare("SELECT * FROM games WHERE playoff_series_id = ? AND status IN ('complete','forfeit')").all(series.id);
+        let high = 0, low = 0;
+        for (const game of completed) {
+          const side = gameWinnerSide(game);
+          const winner = side === 'home' ? game.home_team_id : side === 'away' ? game.away_team_id : null;
+          if (winner === series.high_seed_id) high++;
+          else if (winner === series.low_seed_id) low++;
+        }
+        const needed = Math.ceil((series.series_length || 7) / 2);
+        const winner = high >= needed && high > low ? series.high_seed_id : low >= needed && low > high ? series.low_seed_id : null;
+        await tx.prepare('UPDATE playoff_series SET high_seed_wins = ?, low_seed_wins = ?, winner_id = ? WHERE id = ?').run(high, low, winner, series.id);
+        if (winner !== series.winner_id) {
+          const later = await tx.prepare('SELECT id FROM playoff_series WHERE playoff_id = ? AND round_number > ? LIMIT 1').get(series.playoff_id, series.round_number);
+          if (later) warning = 'The series winner changed. Review later rounds; their matchups were not changed.';
+        }
+      }
+    });
+    res.json({ ok: true, warning });
+  } catch (err) {
+    if (!err.status) console.error('[series games] save:', err);
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'Could not save series games' });
+  }
 });
 
 // PATCH /api/playoffs/:playoffId/teams/:teamId – update a playoff team's seed
@@ -4567,7 +4864,7 @@ app.delete('/api/playoffs/:id', requireOwner, async (req, res) => {
   if (!playoff) return res.status(404).json({ error: 'Playoff not found' });
   // Delete auto-generated scheduled games for this playoff; unlink any manually-completed ones
   await db.prepare('DELETE FROM games WHERE status = ? AND playoff_series_id IN (SELECT id FROM playoff_series WHERE playoff_id = ?)').run('scheduled', req.params.id);
-  await db.prepare('UPDATE games SET playoff_series_id = NULL WHERE playoff_series_id IN (SELECT id FROM playoff_series WHERE playoff_id = ?)').run(req.params.id);
+  await db.prepare('UPDATE games SET playoff_series_id = NULL, series_game_number = NULL WHERE playoff_series_id IN (SELECT id FROM playoff_series WHERE playoff_id = ?)').run(req.params.id);
   await db.prepare('DELETE FROM playoff_series WHERE playoff_id = ?').run(req.params.id);
   await db.prepare('DELETE FROM playoff_teams WHERE playoff_id = ?').run(req.params.id);
   await db.prepare('DELETE FROM playoffs WHERE id = ?').run(req.params.id);
@@ -5428,9 +5725,9 @@ app.post('/api/admin/import-mso-json', requireOwner, async (req, res) => {
   async function insertGameWithStats(g, gameSeasonId, playoffSeriesId) {
     const homeId = await getOrCreateTeam(g.home_team);
     const awayId = await getOrCreateTeam(g.away_team);
-    if (!homeId || !awayId) { summary.games_skipped++; return; }
+    if (!homeId || !awayId) { summary.games_skipped++; summary.errors.push(`Game ${g.id}: missing team name`); return; }
     const date = parseDate(g.date);
-    if (!date) { summary.games_skipped++; return; }
+    if (!date) { summary.games_skipped++; summary.errors.push(`Game ${g.id}: missing date`); return; }
     const msoGameId = g.id ? `mso:${g.id}` : null;
 
     // Dedup by MSO game ID
@@ -5439,12 +5736,13 @@ app.post('/api/admin/import-mso-json', requireOwner, async (req, res) => {
       if (existing) { summary.games_skipped++; return; }
     }
 
-    const homeScore = parseInt(g.home_score, 10) || 0;
-    const awayScore = parseInt(g.away_score, 10) || 0;
+    const scheduled = g.status === 'scheduled';
+    const homeScore = scheduled ? 0 : (parseInt(g.home_score, 10) || 0);
+    const awayScore = scheduled ? 0 : (parseInt(g.away_score, 10) || 0);
     const isOT = g.ot ? 1 : 0;
     const isForfeit = g.forfeit ? 1 : 0;
     // The scraper sets g.draw=true for cancelled/in-progress MSO games (not actual ties)
-    const status = g.forfeit ? 'forfeit' : (g.draw ? 'cancelled' : 'complete');
+    const status = scheduled ? 'scheduled' : (g.forfeit ? 'forfeit' : (g.draw ? 'cancelled' : 'complete'));
 
     const r = await db.prepare(`
       INSERT INTO games (home_team_id, away_team_id, home_score, away_score, date, status, season_id, is_overtime, playoff_series_id, ea_match_id, is_forfeit)
@@ -5454,7 +5752,7 @@ app.post('/api/admin/import-mso-json', requireOwner, async (req, res) => {
     summary.games_created++;
 
     // Parse and insert embedded stats
-    if (g.stats && g.stats.skaters && g.stats.goalies) {
+    if (!scheduled && g.stats && g.stats.skaters && g.stats.goalies) {
       try {
         // NOTE: In MSO JSON the stats 'home'/'away' labels are inverted relative
         // to the game's home_team/away_team.  The MSO scraper puts the first
@@ -5463,11 +5761,10 @@ app.post('/api/admin/import-mso-json', requireOwner, async (req, res) => {
         const awaySkaters = parseSkaterStats(g.stats.skaters, 'home');
         const homeGoalies = parseGoalieStats(g.stats.goalies, 'away');
         const awayGoalies = parseGoalieStats(g.stats.goalies, 'home');
-        const homeWon = homeScore > awayScore;
-
-        const insertPlayers = async (players, teamId, teamWon) => {
+        const allPlayers = [...homeSkaters, ...homeGoalies, ...awaySkaters, ...awayGoalies];
+        for (const p of allPlayers) await ensurePlayerRecord(p.player_name, p.position);
+        const insertPlayers = async (tx, players, teamId) => {
           for (const p of players) {
-            await ensurePlayerRecord(p.player_name, p.position);
             const isGoalie = p.position === 'G';
             let gw = 0, gl = 0, otw = 0, otl = 0, so = 0;
             if (isGoalie) {
@@ -5480,7 +5777,7 @@ app.post('/api/admin/import-mso-json', requireOwner, async (req, res) => {
                 gl = p.goalie_losses || 0;
               }
             }
-            await db.prepare(`
+            await tx.prepare(`
               INSERT INTO game_player_stats
                 (game_id, team_id, player_name, position,
                  goals, assists, shots, pim, plus_minus, blocked_shots,
@@ -5510,11 +5807,13 @@ app.post('/api/admin/import-mso-json', requireOwner, async (req, res) => {
             );
           }
         };
-        await insertPlayers([...homeSkaters, ...homeGoalies], homeId, homeWon);
-        await insertPlayers([...awaySkaters, ...awayGoalies], awayId, !homeWon);
-        summary.stats_imported++;
+        if (allPlayers.length) await db.transaction(async tx => {
+          await insertPlayers(tx, [...homeSkaters, ...homeGoalies], homeId);
+          await insertPlayers(tx, [...awaySkaters, ...awayGoalies], awayId);
+        });
+        if (homeSkaters.length + awaySkaters.length + homeGoalies.length + awayGoalies.length) summary.stats_imported++;
       } catch (e) {
-        summary.errors.push(`Game ${g.id}: stats error: ${e.message}`);
+        summary.errors.push(`Game ${g.id}: stats not imported: ${e.message}`);
       }
     }
   }
@@ -5542,11 +5841,14 @@ app.post('/api/admin/import-mso-json', requireOwner, async (req, res) => {
       resolvedSeasonName = existing.name;
       resolvedLt = existing.league_type || lt;
     } else {
-      const existingSeason = await db.prepare('SELECT id FROM seasons WHERE name = ?').get(sName);
+      const existingSeason = lt
+        ? await db.prepare('SELECT id FROM seasons WHERE name = ? AND is_playoff = 0 AND league_type = ?').get(sName, lt)
+        : await db.prepare('SELECT id FROM seasons WHERE name = ? AND is_playoff = 0').get(sName);
       if (existingSeason) {
         seasonId = existingSeason.id;
       } else {
-        const r = await db.prepare('INSERT INTO seasons (name, is_active, league_type) VALUES (?, 0, ?)').run(sName, lt);
+        const ord = await db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM seasons').get();
+        const r = await db.prepare('INSERT INTO seasons (name, is_active, league_type, sort_order) VALUES (?, 0, ?, ?)').run(sName, lt, Number(ord.m) + 1);
         seasonId = r.lastInsertRowid;
       }
     }
@@ -5562,11 +5864,12 @@ app.post('/api/admin/import-mso-json', requireOwner, async (req, res) => {
       // Create / find the playoff season
       const playoffSeasonName = `${resolvedSeasonName} Playoffs`;
       let playoffSeasonId;
-      const existingPS = await db.prepare('SELECT id FROM seasons WHERE name = ?').get(playoffSeasonName);
+      const existingPS = await db.prepare('SELECT id FROM seasons WHERE name = ? AND is_playoff = 1 AND COALESCE(league_type, \'\') = ?').get(playoffSeasonName, resolvedLt || '');
       if (existingPS) {
         playoffSeasonId = existingPS.id;
       } else {
-        const r = await db.prepare('INSERT INTO seasons (name, is_active, league_type, is_playoff) VALUES (?, 0, ?, 1)').run(playoffSeasonName, resolvedLt);
+        const ord = await db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM seasons').get();
+        const r = await db.prepare('INSERT INTO seasons (name, is_active, league_type, is_playoff, parent_season_id, sort_order) VALUES (?, 0, ?, 1, ?, ?)').run(playoffSeasonName, resolvedLt, seasonId, Number(ord.m) + 1);
         playoffSeasonId = r.lastInsertRowid;
       }
 
@@ -5638,8 +5941,10 @@ app.post('/api/admin/import-mso-json', requireOwner, async (req, res) => {
             // Tally wins
             let highWins = 0, lowWins = 0;
             for (const sg of seriesGames) {
+              if (sg.status === 'scheduled' || sg.draw) continue;
               const hScore = parseInt(sg.home_score, 10) || 0;
               const aScore = parseInt(sg.away_score, 10) || 0;
+              if (hScore === aScore) continue;
               const sgHomeId = await getOrCreateTeam(decodeEntities(sg.home_team));
               const winnerId = hScore > aScore ? sgHomeId : await getOrCreateTeam(decodeEntities(sg.away_team));
               if (winnerId === highSeedId) highWins++;
@@ -5666,6 +5971,21 @@ app.post('/api/admin/import-mso-json', requireOwner, async (req, res) => {
   } catch (err) {
     console.error('[import-mso-json] error:', err);
     res.status(500).json({ error: err.message });
+  }
+});
+
+// Fetches a TeamLinkt season (games + per-player stats) in the MSO JSON shape;
+// the admin UI then posts it to /api/admin/import-mso-json.
+app.get('/api/admin/teamlinkt/games', requireOwner, async (req, res) => {
+  const tl = require('./teamlinkt');
+  const season = tl.SEASONS.find(s => String(s.number) === String(req.query.season));
+  if (!season) return res.status(400).json({ error: 'Unknown TeamLinkt season' });
+  try {
+    const result = await tl.fetchGames(season.id);
+    res.json({ season: season.name, ...result });
+  } catch (err) {
+    console.error('[teamlinkt] fetch error:', err);
+    res.status(502).json({ error: `Could not read TeamLinkt: ${err.message}` });
   }
 });
 
@@ -6511,6 +6831,172 @@ async function _mso_updateGoalieResults(tx, gameId, homeId, awayId, winner, over
     .run(winnerId, ot, loserId, ot, winnerId, ot, loserId, ot, gameId);
 }
 
+function _mso_standingsUrl(value) {
+  let url;
+  try { url = new URL(value); } catch { throw new Error('Enter a valid MyStatsOnline standings link'); }
+  if (url.protocol !== 'https:' || url.hostname !== 'www.mystatsonline.com' || url.port || url.username || url.password ||
+      url.pathname.toLowerCase() !== '/hockey/visitor/league/standings/standings_hockey.aspx') {
+    throw new Error('Enter a valid MyStatsOnline standings link');
+  }
+  const league = url.searchParams.getAll('IDLeague'), season = url.searchParams.getAll('IDSeason');
+  if (league.length !== 1 || season.length !== 1 || !/^\d+$/.test(league[0]) || !/^\d+$/.test(season[0])) {
+    throw new Error('The standings link must include numeric IDLeague and IDSeason values');
+  }
+  return `https://www.mystatsonline.com/hockey/visitor/league/standings/standings_hockey.aspx?IDLeague=${league[0]}&IDSeason=${season[0]}`;
+}
+
+function _mso_standingsTeams(html, url) {
+  const params = new URL(url).searchParams;
+  if (_mso_selectedOption(html, 'breadendcontent_ddlSeason') !== params.get('IDSeason')) {
+    throw new Error('MyStatsOnline did not select the requested season');
+  }
+  const teams = new Map();
+  const tables = [...html.matchAll(/<table\b[^>]*\bid=["']maincontent_standings_rptStandings_gvStandings_\d+["'][^>]*>[\s\S]*?<\/table>/gi)];
+  for (const table of tables) {
+    for (const a of table[0].matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+      const name = a[2].match(/<span\b[^>]*class=["'][^"']*\bstanding_team_name\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i);
+      if (!name) continue;
+      const link = new URL(a[1].replace(/&amp;/gi, '&'), url);
+      if (link.protocol !== 'https:' || link.hostname !== 'www.mystatsonline.com' || link.port ||
+          link.pathname.toLowerCase() !== '/hockey/visitor/league/stats/team_hockey.aspx' ||
+          link.searchParams.get('IDLeague') !== params.get('IDLeague') || link.searchParams.get('IDSeason') !== params.get('IDSeason') ||
+          !/^\d+$/.test(link.searchParams.get('IDTeam') || '')) throw new Error('Invalid team link in standings');
+      const id = link.searchParams.get('IDTeam'), teamName = _mso_stripTags(name[1]);
+      if (!teamName || (teams.has(id) && teams.get(id).name !== teamName)) throw new Error('Ambiguous team in standings');
+      teams.set(id, { id, name: teamName });
+    }
+  }
+  if (!teams.size) throw new Error('No teams found in the requested standings');
+  return [...teams.values()];
+}
+
+function _mso_rosterPlayers(html, seasonId) {
+  if (_mso_selectedOption(html, 'breadendcontent_ddlSeason') !== seasonId) {
+    throw new Error('Team page did not select the requested season');
+  }
+  const table = html.match(/<table\b[^>]*\bid=["']maincontent_gvPlayerInfo["'][^>]*>[\s\S]*?<\/table>/i);
+  if (!table) {
+    if (/<div\b[^>]*\bid=["']maincontent_divNoPlayerFound["'][^>]*>/i.test(html)) return [];
+    throw new Error('Roster table was not found');
+  }
+  const rows = _mso_parseTableHtml(table[0]);
+  const header = rows.findIndex(row => row.some(cell => /^players$/i.test(cell)));
+  if (header < 0) throw new Error('Roster table headers were not found');
+  const nameCol = _mso_colIdx(rows[header], 'Players');
+  const posCol = _mso_colIdx(rows[header], 'Positions');
+  const players = [], seen = new Set();
+  for (const row of rows.slice(header + 1)) {
+    const name = (row[nameCol] || '').trim();
+    if (!name || /[<>\x00-\x1f]/.test(name)) throw new Error('Invalid player in roster');
+    const key = name.toLowerCase();
+    if (seen.has(key)) throw new Error(`Duplicate player ${name} in roster`);
+    seen.add(key);
+    players.push({ name, position: posCol < 0 ? '' : (row[posCol] || '').trim() });
+  }
+  return players;
+}
+
+async function _mso_rosterSnapshot(url) {
+  const response = await _mso_fetchUrl(url);
+  if (response.status !== 200) throw new Error(`MyStatsOnline standings returned HTTP ${response.status}`);
+  const teams = _mso_standingsTeams(response.body, url);
+  const params = new URL(url).searchParams;
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(5, teams.length) }, async () => {
+    while (next < teams.length) {
+      const team = teams[next++];
+      const teamUrl = `https://www.mystatsonline.com/hockey/visitor/league/stats/team_hockey.aspx?IDLeague=${params.get('IDLeague')}&IDSeason=${params.get('IDSeason')}&IDTeam=${team.id}`;
+      const result = await _mso_fetchUrl(teamUrl);
+      if (result.status !== 200) throw new Error(`${team.name}: team page returned HTTP ${result.status}`);
+      try { team.players = _mso_rosterPlayers(result.body, params.get('IDSeason')); }
+      catch (err) { throw new Error(`${team.name}: ${err.message}`); }
+    }
+  }));
+  return { teams, source_season: _mso_selectedOptionText(response.body, 'breadendcontent_ddlSeason') };
+}
+
+async function _mso_rosterPlan(connection, seasonId, teams) {
+  const localTeams = await connection.prepare('SELECT id, name FROM teams').all();
+  const localPlayers = await connection.prepare('SELECT id, name FROM players').all();
+  const rosters = await connection.prepare('SELECT player_id, team_id FROM season_rosters WHERE season_id = ?').all(seasonId);
+  const key = name => name.trim().toLowerCase();
+  const matching = (list, name) => list.filter(item => key(item.name) === key(name));
+  const sourceNames = new Map();
+  for (const team of teams) for (const player of team.players) {
+    const k = key(player.name);
+    sourceNames.set(k, (sourceNames.get(k) || 0) + 1);
+  }
+  const actions = [], warnings = [];
+  for (const team of teams) {
+    if (!team.players.length) { warnings.push(`${team.name}: roster is empty; skipped`); continue; }
+    const matches = matching(localTeams, team.name);
+    if (matches.length !== 1) {
+      warnings.push(`${team.name}: ${matches.length ? 'multiple matching teams' : 'no matching team'}; skipped ${team.players.length} players`);
+      continue;
+    }
+    for (const player of team.players) {
+      const label = `${team.name} / ${player.name}`;
+      if (sourceNames.get(key(player.name)) > 1) { warnings.push(`${label}: appears on multiple source rosters; skipped`); continue; }
+      const found = matching(localPlayers, player.name);
+      if (found.length > 1) { warnings.push(`${label}: multiple matching players; skipped`); continue; }
+      const existing = found.length ? rosters.find(r => Number(r.player_id) === Number(found[0].id)) : null;
+      if (existing && Number(existing.team_id) !== Number(matches[0].id)) {
+        warnings.push(`${label}: already assigned to another team in this season; skipped`);
+        continue;
+      }
+      actions.push({ team_id: matches[0].id, player_id: found.length ? found[0].id : null,
+        name: player.name, position: player.position, existing: !!existing });
+    }
+  }
+  return { actions, warnings };
+}
+
+app.post('/api/admin/import-mso-rosters', requireOwner, async (req, res) => {
+  let url;
+  try { url = _mso_standingsUrl(req.body.url); }
+  catch (err) { return res.status(400).json({ error: err.message }); }
+  if (!/^\d+$/.test(String(req.body.season_id || ''))) return res.status(400).json({ error: 'Select an existing season' });
+  const seasonId = Number(req.body.season_id);
+  const season = await db.prepare('SELECT id, name FROM seasons WHERE id = ?').get(seasonId);
+  if (!season) return res.status(400).json({ error: 'Select an existing season' });
+  if (!req.body.token) {
+    try {
+      const snapshot = await _mso_rosterSnapshot(url);
+      const plan = await _mso_rosterPlan(db, seasonId, snapshot.teams);
+      const token = _signPayload({ purpose: 'mso-rosters', url, season_id: seasonId, teams: snapshot.teams, exp: Date.now() + 60 * 60 * 1000 });
+      return res.json({ season: season.name, source_season: snapshot.source_season, teams: snapshot.teams,
+        add: plan.actions.filter(a => !a.existing).length, existing: plan.actions.filter(a => a.existing).length,
+        warnings: plan.warnings, token });
+    } catch (err) { return res.status(422).json({ error: `Could not preview rosters: ${err.message}` }); }
+  }
+  const manifest = _verifyPayload(req.body.token);
+  if (!manifest || manifest.purpose !== 'mso-rosters' || manifest.url !== url ||
+      manifest.season_id !== seasonId || !Array.isArray(manifest.teams)) {
+    return res.status(409).json({ error: 'Roster preview is invalid or expired; preview again' });
+  }
+  try {
+    let result;
+    await db.transaction(async tx => {
+      const locked = await tx.prepare('SELECT id FROM seasons WHERE id = ? FOR UPDATE').get(seasonId);
+      if (!locked) throw new Error('The selected season no longer exists');
+      const plan = await _mso_rosterPlan(tx, seasonId, manifest.teams);
+      const pending = plan.actions.filter(a => !a.existing);
+      const newPlayers = pending.filter(a => !a.player_id);
+      const created = newPlayers.length ? await tx.prepare(`INSERT INTO players (name, position, is_rostered)
+        SELECT p.name, NULLIF(p.position, ''), 0 FROM jsonb_to_recordset(?::jsonb) AS p(name text, position text)
+        RETURNING id, name`).all(JSON.stringify(newPlayers)) : [];
+      const createdIds = new Map(created.map(p => [p.name.toLowerCase(), p.id]));
+      const assignments = pending.map(a => ({ player_id: a.player_id || createdIds.get(a.name.toLowerCase()), team_id: a.team_id }));
+      const inserted = assignments.length ? await tx.prepare(`INSERT INTO season_rosters (season_id, player_id, team_id)
+        SELECT ?, r.player_id, r.team_id FROM jsonb_to_recordset(?::jsonb) AS r(player_id integer, team_id integer)
+        ON CONFLICT (season_id, player_id) DO NOTHING RETURNING player_id`).all(seasonId, JSON.stringify(assignments)) : [];
+      if (inserted.length !== assignments.length) throw new Error('A roster changed during import; preview again');
+      result = { added: inserted.length, created: created.length, existing: plan.actions.length - pending.length, warnings: plan.warnings };
+    });
+    return res.json(result);
+  } catch (err) { return res.status(409).json({ error: `Could not import rosters: ${err.message}` }); }
+});
+
 app.post('/api/admin/import-mso-schedule', requireOwner, async (req, res) => {
   let url, season;
   try {
@@ -7065,6 +7551,7 @@ app.post('/api/admin/import-excel', requireOwner, excelUpload.single('file'), as
 });
 
 // ── Awards ─────────────────────────────────────────────────────────────────
+require('./award-voting').register(app, { db, requireOwner, requirePlayer });
 
 // GET /api/awards – list all award definitions
 app.get('/api/awards', async (_req, res) => {
@@ -7089,6 +7576,37 @@ app.get('/api/awards/season/:seasonId/team-awards', async (req, res) => {
 // ── Team Award Auto-Sync Helper ───────────────────────────────────────────
 // Automatically assigns Champion / President's Trophy player awards to rostered players
 // who played at least the minimum required games for the winning team in that season.
+function teamAwardGameScope(season, award) {
+  return `(
+    (g.season_id = ${season} AND (${award} = 'champion' OR
+      (g.playoff_series_id IS NULL AND COALESCE(gs.is_playoff, 0) = 0)))
+    OR (${award} = 'champion' AND (
+      gs.parent_season_id = ${season}
+      OR EXISTS (
+        SELECT 1 FROM playoffs award_playoff
+        WHERE award_playoff.season_id = ${season}
+          AND (g.season_id = award_playoff.playoff_season_id OR EXISTS (
+            SELECT 1 FROM playoff_series award_series
+            WHERE award_series.id = g.playoff_series_id AND award_series.playoff_id = award_playoff.id
+          ))
+      )
+    ))
+  )`;
+}
+
+function teamAwardNotesSql() {
+  return `CASE WHEN sa.award_key IN ('champion', 'presidents_trophy') AND sat.team_id IS NOT NULL
+    THEN (SELECT COUNT(DISTINCT g.id)::text || ' GP'
+      FROM game_player_stats gps
+      JOIN games g ON g.id = gps.game_id
+      LEFT JOIN seasons gs ON gs.id = g.season_id
+      WHERE gps.team_id = sat.team_id
+        AND LOWER(BTRIM(gps.player_name)) = LOWER(BTRIM(sa.player_name))
+        AND g.status IN ('complete', 'forfeit')
+        AND ${teamAwardGameScope('sa.season_id', 'sa.award_key')})
+    ELSE sa.notes END AS notes`;
+}
+
 async function syncTeamAwardPlayers(seasonId, awardKey, teamId) {
   if (!seasonId || !teamId || (awardKey !== 'champion' && awardKey !== 'presidents_trophy')) return [];
 
@@ -7119,31 +7637,17 @@ async function syncTeamAwardPlayers(seasonId, awardKey, teamId) {
   }
 
   // 2. Count games played for that team in that season
-  let gpRows;
-  if (isChamp) {
-    gpRows = await db.prepare(`
-      SELECT gps.player_name, COUNT(DISTINCT gps.game_id) AS gp
-      FROM game_player_stats gps
-      JOIN games g ON gps.game_id = g.id
-      LEFT JOIN playoff_series ps ON g.playoff_series_id = ps.id
-      LEFT JOIN playoffs pl ON ps.playoff_id = pl.id
-      WHERE (g.season_id = ? OR pl.season_id = ? OR (pl.playoff_season_id IS NOT NULL AND g.season_id = pl.playoff_season_id))
-        AND gps.team_id = ?
-        AND g.status IN ('complete', 'forfeit')
-      GROUP BY gps.player_name
-    `).all(seasonId, seasonId, teamId);
-  } else {
-    gpRows = await db.prepare(`
-      SELECT gps.player_name, COUNT(DISTINCT gps.game_id) AS gp
-      FROM game_player_stats gps
-      JOIN games g ON gps.game_id = g.id
-      WHERE g.season_id = ?
-        AND g.playoff_series_id IS NULL
-        AND gps.team_id = ?
-        AND g.status IN ('complete', 'forfeit')
-      GROUP BY gps.player_name
-    `).all(seasonId, teamId);
-  }
+  const gpRows = await db.prepare(`
+    SELECT LOWER(BTRIM(gps.player_name)) AS player_name, COUNT(DISTINCT gps.game_id) AS gp
+    FROM game_player_stats gps
+    JOIN games g ON gps.game_id = g.id
+    LEFT JOIN seasons gs ON gs.id = g.season_id
+    CROSS JOIN (SELECT ?::integer AS season_id, ?::text AS award_key) award
+    WHERE gps.team_id = ?
+      AND g.status IN ('complete', 'forfeit')
+      AND ${teamAwardGameScope('award.season_id', 'award.award_key')}
+    GROUP BY LOWER(BTRIM(gps.player_name))
+  `).all(seasonId, awardKey, teamId);
 
   const gpMap = new Map();
   for (const r of gpRows) {
@@ -7233,22 +7737,27 @@ app.patch('/api/admin/awards/:key', requireOwner, logoUpload.single('image'), as
 
 // GET /api/awards/season/:seasonId – get all award winners for a season
 app.get('/api/awards/season/:seasonId', async (req, res) => {
-  const winners = await db.prepare(
-    'SELECT sa.*, ad.name AS award_name, ad.description AS award_description, ad.image_url AS award_image_url, ad.is_auto, ad.sort_order FROM season_awards sa JOIN award_defs ad ON sa.award_key = ad.key WHERE sa.season_id = ? ORDER BY ad.sort_order, sa.award_key, sa.player_name'
-  ).all(req.params.seasonId);
+  const winners = await db.prepare(`
+    SELECT sa.id, sa.season_id, sa.award_key, sa.player_name, ${teamAwardNotesSql()}, sa.created_at,
+      ad.name AS award_name, ad.description AS award_description, ad.image_url AS award_image_url, ad.is_auto, ad.sort_order
+    FROM season_awards sa JOIN award_defs ad ON sa.award_key = ad.key
+    LEFT JOIN season_award_teams sat ON sat.season_id = sa.season_id AND sat.award_key = sa.award_key
+    WHERE sa.season_id = ? ORDER BY ad.sort_order, sa.award_key, sa.player_name
+  `).all(req.params.seasonId);
   res.json(winners);
 });
 
 // GET /api/players/awards/:name – get all awards for a player
 app.get('/api/players/awards/:name', async (req, res) => {
   const awards = await db.prepare(`
-    SELECT sa.season_id, sa.award_key, sa.notes, sa.created_at,
+    SELECT sa.season_id, sa.award_key, ${teamAwardNotesSql()}, sa.created_at,
       ad.name AS award_name, ad.description AS award_description,
       ad.image_url AS award_image_url, ad.is_auto,
-      s.name AS season_name, s.league_type
+      s.name AS season_name, s.league_type, s.sort_order AS season_sort_order
     FROM season_awards sa
     JOIN award_defs ad ON sa.award_key = ad.key
     JOIN seasons s ON sa.season_id = s.id
+    LEFT JOIN season_award_teams sat ON sat.season_id = sa.season_id AND sat.award_key = sa.award_key
     WHERE sa.player_name = ?
     ORDER BY s.sort_order DESC, ad.sort_order
   `).all(req.params.name);
@@ -7577,6 +8086,9 @@ if (!process.env.VERCEL) {
 app.listen(PORT, () => {
   console.log(`EHL server running at http://localhost:${PORT}`);
   console.log(`Owner Discord ID: ${OWNER_DISCORD_ID}`);
+  const warmRecords = () => { recordQueryCache.clear(); computePlayerRecords('\u0000warm').catch(() => {}); };
+  warmRecords();
+  setInterval(warmRecords, RECORDS_CACHE_MS - 60000).unref();
 });
 }
 

@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Manager Panel – EHL</title>
+  <link rel="stylesheet" href="style.css?v=mobile-3" />
+  <link rel="preload" href="/api/site-logo" as="image" fetchpriority="high" />
+  <script src="nav.js?v=manager-mobile-2" defer></script>
+  <script src="manager.js?v=7" defer></script>
+  <style>
+    .mgr-page { max-width: 900px; margin: 0 auto; padding: 1.5rem 1rem; }
+    .mgr-page h1 { color: #58a6ff; margin-bottom: 0.5rem; }
+    .mgr-leagues { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.75rem; }
+    .mgr-leagues span { color: #8b949e; font-size: 0.85rem; }
+    .mgr-leagues button[aria-pressed="true"] { border-color: #58a6ff; background: #1c2a3a; color: #58a6ff; }
+    .mgr-card { background: #161b22; border: 1px solid #30363d; border-radius: 10px; padding: 1rem 1.25rem; margin-bottom: 1rem; }
+    .mgr-card h3 { margin: 0 0 0.25rem; }
+    .mgr-criteria { color: #8b949e; font-size: 0.85rem; margin: 0 0 0.75rem; }
+    .mgr-vote { color: #3fb950; font-size: 0.85rem; margin-bottom: 0.5rem; }
+    .mgr-closed { color: #d29922; font-size: 0.85rem; }
+    .mgr-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; margin-top: 0.5rem; }
+    .mgr-table th { color: #8b949e; text-align: left; padding: 0.3rem 0.4rem; font-size: 0.75rem; border-bottom: 2px solid #30363d; }
+    .mgr-table td { padding: 0.4rem; border-bottom: 1px solid #21262d; }
+    .mgr-table tr.picked td { background: rgba(63, 185, 80, 0.12); }
+    .mgr-scroll { max-height: 420px; overflow: auto; }
+    .mgr-empty { color: #8b949e; }
+    .mgr-scroll-hint { display: none; }
+    @media (max-width: 900px) {
+      .mgr-page { padding: 1rem 0.75rem; }
+      .mgr-page h2 { overflow-wrap: anywhere; }
+      .mgr-card { min-width: 0; padding: 0.85rem; }
+      .mgr-card h3, .mgr-criteria, .mgr-vote { overflow-wrap: anywhere; }
+      .mgr-page button { min-height: 44px; }
+      .mgr-scroll { max-width: 100%; -webkit-overflow-scrolling: touch; }
+      .mgr-scroll-hint { display: block; color: #8b949e; font-size: 0.75rem; margin: 0.4rem 0 0; }
+      .mgr-table { display: table; width: max-content; min-width: 100%; max-width: none; overflow: visible; }
+      .mgr-table th, .mgr-table td { white-space: nowrap; }
+      .mgr-table th:first-child, .mgr-table td:first-child {
+        position: sticky; left: 0; z-index: 1; background: #161b22;
+        max-width: 9rem; white-space: normal; overflow-wrap: anywhere;
+      }
+      .mgr-table th:last-child, .mgr-table td:last-child {
+        position: sticky; right: 0; z-index: 1; background: #161b22;
+      }
+      .mgr-table tr.picked td:first-child, .mgr-table tr.picked td:last-child { background: #1b3025; }
+    }
+  </style>
+</head>
+<body>
+  <nav>
+    <a href="index.html" class="brand">
+      <img src="/api/site-logo" alt="EHL" class="brand-logo" width="46" height="46" decoding="async" fetchpriority="high" />
+    </a>
+    <a href="index.html">Home</a>
+    <a href="schedule.html">Schedule</a>
+    <div class="nav-dropdown">
+      <a href="standings.html">Standings ▾</a>
+      <div class="nav-dropdown-menu">
+        <a href="recent-scores.html">🏒 Recent Scores</a>
+      </div>
+    </div>
+    <a href="stats.html">Stats</a>
+    <a href="records.html">Records</a>
+    <a href="players.html">Players</a>
+    <a href="admin.html" id="nav-admin-link" style="display:none">Admin</a>
+    <a href="register.html" class="nav-portal">Player Portal</a>
+  </nav>
+
+  <div class="mgr-page page-shell">
+    <div class="page-header">
+      <div class="page-eyebrow">Owners &amp; GMs</div>
+      <h1>Manager Panel</h1>
+    </div>
+    <div id="mgr-root"><p class="mgr-empty">Loading…</p></div>
+  </div>
+</body>
+</html>

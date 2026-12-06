@@ -100,8 +100,10 @@ test('profile uses the selected league for team and includes both leagues in ach
   await new Promise(resolve => setImmediate(resolve));
   assert.match(root.innerHTML, /Free Agent/);
   assert.doesNotMatch(root.innerHTML, /Other league|#ff0000|Records<\/span>/);
-  assert.match(summaries.awards.innerHTML, /2 won/);
-  assert.match(summaries.records.innerHTML, /1 held/);
+  assert.match(summaries.awards.innerHTML, /3's Awards<\/span>.*1 won/);
+  assert.match(summaries.awards.innerHTML, /6's Awards<\/span>.*1 won/);
+  assert.match(summaries.records.innerHTML, /3's Records<\/span>.*1 held/);
+  assert.match(summaries.records.innerHTML, /6's Records<\/span>.*0 held/);
   assert.match(root.innerHTML, />Goalie</);
 });
 
@@ -169,7 +171,7 @@ test('active profile team query uses the selected league and active regular-seas
   }
 });
 
-test('both league views and positions show all awards and records', () => {
+test('both position panels show awards and records only for the selected league', () => {
   const source = fs.readFileSync(require.resolve('../public/player.js'), 'utf8').replace(/\bloadPlayer\(\);\s*$/, '');
   const context = vm.createContext({});
   vm.runInContext(source, context);
@@ -184,12 +186,61 @@ test('both league views and positions show all awards and records', () => {
   for (const league of ['threes', 'sixes']) {
     context.league = league;
     const html = vm.runInContext('renderPlayerModeTabs([], [], [], false, holdings, league, awards)', context);
-    for (const text of ['Three record', 'Six record', 'Three award', 'Six award']) {
+    const expected = league === 'threes' ? ['Three record', 'Three award'] : ['Six record', 'Six award'];
+    const excluded = league === 'threes' ? ['Six record', 'Six award'] : ['Three record', 'Three award'];
+    for (const text of expected) {
       assert.equal(html.split(text).length - 1, 2, `${text} in both skater and goalie panels for ${league}`);
     }
-    assert.match(html, /Season 1 · 3's/);
-    assert.match(html, /Season 1 · 6's/);
+    for (const text of excluded) assert.doesNotMatch(html, new RegExp(text));
     assert.match(html, /No stats on file for the selected league/);
+  }
+});
+
+test('asynchronously loaded awards and records filter both panels while summaries show both leagues', async () => {
+  const source = fs.readFileSync(require.resolve('../public/player.js'), 'utf8').replace(/\bloadPlayer\(\);\s*$/, '');
+  const holdings = [
+    { league_type: 'threes', category: 'alltime', label: 'Three record', value: 10, scope: 'league' },
+    { league_type: 'threes', category: 'seasonal', label: 'Another three record', value: 10, scope: 'league' },
+    { league_type: 'sixes', category: 'alltime', label: 'Six record', value: 20, scope: 'league' },
+  ];
+  const awards = [
+    { league_type: 'threes', season_id: 1, season_name: 'Season 1', award_name: 'Three award' },
+    { league_type: 'sixes', season_id: 2, season_name: 'Season 1', award_name: 'Six award' },
+  ];
+  for (const league of ['threes', 'sixes']) {
+    const panels = { records: [{}, {}], awards: [{}, {}] };
+    const summaries = { records: {}, awards: {} };
+    const root = {
+      innerHTML: '',
+      querySelectorAll: selector => selector === '[id="lt-panel-records"]' ? panels.records
+        : selector === '[id="lt-panel-awards"]' ? panels.awards : [],
+      querySelector: selector => selector.includes('"records"') ? summaries.records : summaries.awards,
+    };
+    const context = vm.createContext({
+      URL, URLSearchParams, console,
+      window: { location: { href: `http://localhost/player.html?name=Player&league=${league}`, search: `?name=Player&league=${league}` }, addEventListener() {} },
+      document: { getElementById: id => id === 'player-root' ? root : null },
+      localStorage: { setItem() {}, getItem() { return null; } },
+      fetch: async url => ({ ok: true, json: async () => url.includes('/profile/')
+        ? { player: null, isGoalie: false, skaterStats: [], goalieStats: [], lastGames: [] }
+        : url.includes('/records/') ? { holdings } : awards }),
+    });
+    vm.runInContext(source, context);
+    vm.runInContext('sizeGameLogs = () => {}; renderPlayerModeTabs = () => "";', context);
+    await context.loadPlayer();
+    await new Promise(resolve => setImmediate(resolve));
+    for (const panel of panels.records) {
+      assert.match(panel.innerHTML, new RegExp(league === 'threes' ? 'Three record' : 'Six record'));
+      assert.doesNotMatch(panel.innerHTML, new RegExp(league === 'threes' ? 'Six record' : 'Three record'));
+    }
+    for (const panel of panels.awards) {
+      assert.match(panel.innerHTML, new RegExp(league === 'threes' ? 'Three award' : 'Six award'));
+      assert.doesNotMatch(panel.innerHTML, new RegExp(league === 'threes' ? 'Six award' : 'Three award'));
+    }
+    assert.match(summaries.records.innerHTML, /3's Records<\/span>.*2 held/);
+    assert.match(summaries.records.innerHTML, /6's Records<\/span>.*1 held/);
+    assert.match(summaries.awards.innerHTML, /3's Awards<\/span>.*1 won/);
+    assert.match(summaries.awards.innerHTML, /6's Awards<\/span>.*1 won/);
   }
 });
 
@@ -289,6 +340,29 @@ test('playoff games are grouped and labeled separately from regular-season games
   }
   context.games = [context.games[0]];
   assert.doesNotMatch(vm.runInContext("renderLastGames(games, '', false)", context), /game-log-divider/);
+});
+
+test('game log shows overtime in the result rather than the score', () => {
+  const source = fs.readFileSync(require.resolve('../public/player.js'), 'utf8').replace(/\bloadPlayer\(\);\s*$/, '');
+  const context = vm.createContext({ GameRating: require('../public/game-rating') });
+  vm.runInContext(source, context);
+  const base = { home_team_id: 1, away_team_id: 2, home_score: 2, away_score: 1 };
+  context.games = [
+    { ...base, game_id: 1, player_team_id: 1, is_overtime: 1 },
+    { ...base, game_id: 2, player_team_id: 2, is_overtime: 1 },
+    { ...base, game_id: 3, player_team_id: 1, is_overtime: 0 },
+    { ...base, game_id: 4, player_team_id: 2, is_overtime: 0 },
+  ];
+  for (const isGoalie of [false, true]) {
+    context.isGoalie = isGoalie;
+    const html = vm.runInContext("renderLastGames(games, '', isGoalie)", context);
+    for (const [id, result, score, style] of [
+      [1, 'OTW', '2–1', 'w'], [2, 'OTL', '1–2', 'l'],
+      [3, 'W', '2–1', 'w'], [4, 'L', '1–2', 'l'],
+    ]) {
+      assert.match(html, new RegExp(`<span class="result-${style}">${result}</span></td><td><a href="game.html\\?id=${id}" class="player-link">${score}</a>`));
+    }
+  }
 });
 
 test('game log defaults to an active played season, or the latest played season', () => {

@@ -38,10 +38,15 @@ You now have the three values needed:
    | `SUPABASE_URL` | Your Supabase project URL (e.g. `https://abc123.supabase.co`) |
    | `SUPABASE_SERVICE_KEY` | Your Supabase service_role key |
    | `OWNER_DISCORD_ID` | Your Discord user ID (for admin access) |
+   | `DISCORD_CLIENT_ID` | Your Discord application client ID |
+   | `DISCORD_CLIENT_SECRET` | Your Discord application client secret |
+   | `DISCORD_STATE_SECRET` | A long, random secret for signing authentication tokens |
    | `IP_HMAC_SECRET` | Any random string (used to hash IPs) |
    | `EA_PROXY_URL` | *(Optional)* Base URL of a CORS/relay proxy for the EA Pro Clubs API (e.g. a Cloudflare Worker). Omit if the server can reach EA directly. |
 
 3. Redeploy. The app will automatically create all tables on first request and seed your teams.
+
+Authentication requires a shared `DISCORD_STATE_SECRET` (or an existing `ADMIN_PASSWORD`) across server instances. Configure it before deploying; changing it invalidates existing sessions. Never use a value from the repository as a secret.
 
 > **Tip — Supabase Integration:** Vercel has a built-in Supabase integration that auto-fills `DATABASE_URL`, `SUPABASE_URL`, and `SUPABASE_SERVICE_KEY`. In your Vercel project go to **Settings → Integrations → Browse Marketplace → Supabase** and connect your project. This is the easiest way.
 
@@ -60,6 +65,8 @@ npm start
 ```
 
 Then open **http://localhost:3000**. Tables are created automatically on startup.
+
+Admin access normally requires a signed-in owner or game admin. For a trusted local machine only, set `LOCAL_DEV_AUTO_ADMIN=1` in the ignored `.env` file and restart the server to enable local owner access. This bypass is disabled by default, rejected in production and for forwarded or non-loopback requests, and must never be enabled on a shared machine. Without a configured signing secret, local development uses a temporary one and sessions expire on restart.
 
 ## Forfeits
 
@@ -101,6 +108,10 @@ Teams are upserted on every startup using `INSERT … ON CONFLICT`, so adding en
 
 > **Logos and EA Club IDs** — These can't be set in the seed (logos are file uploads, EA IDs are looked up per club). Set them in the **Admin panel** after the server starts.
 
+## Importing TeamLinkt seasons
+
+Owners can import a TeamLinkt season from **Admin → Import** after setting `TEAMLINKT_API_KEY` in the server environment. Completed games are imported with available player stats; cumulative or duplicate player records and team skater totals exceeding the score are omitted and listed by event for review. Goalies and the opposing team's stats are checked separately. Missing scores leave a game scheduled. Existing games are skipped without changing their scores or stats, so re-importing does not repair earlier imports.
+
 ## Importing historical stats from mystatsonline.com
 
 Use the included scraper to pull past seasons (schedule, scores, and player stats) out of mystatsonline.com and import them via the Admin → Import tab.
@@ -108,6 +119,10 @@ Use the included scraper to pull past seasons (schedule, scores, and player stat
 For an individual game with a recorded score and player stats, an admin can paste its MyStatsOnline game-score URL at the top of the game page, preview the teams, date, score and player counts, then confirm the import. If the source is not marked final, the preview warns that confirming will mark the local game complete. The teams must match. Matching players and the score are updated; players or stat fields absent from the source, including missing goalies, remain unchanged. Scores follow the league's seven-goal differential cap.
 
 An owner can also choose an existing season in **Admin → Import**, paste a MyStatsOnline schedule URL containing `IDLeague` and `IDSeason`, and preview the games before importing. The importer selects all months rather than MyStatsOnline's default 30-day window, and excludes non-game schedule events. It reads forfeit winners from the source schedule, not the score; existing matching forfeits with a different winner are identified in the preview and their winner is updated on import, without changing scores or player stats (except goalie win/loss results). Other existing games are skipped; matching uses the source game ID or an unambiguous teams/date/time match (including a unique matchup when a time is missing). Preview again to resume an interrupted import. Other completed games, forfeits, and scheduled games are processed individually; scored games not yet marked final on the source are identified in the preview and imported as complete. Missing teams are created, and ambiguous team or game matches are reported rather than overwritten. Failures and games without player stats are listed. An empty source schedule imports nothing. For an individual forfeit, also provide its season schedule URL because the game detail page does not identify the winner.
+
+Owners can also preview and import season rosters in **Admin → Import** using a MyStatsOnline standings URL and season ID. The import follows each standings team to the roster currently shown on its team page; MyStatsOnline may not retain a historical roster snapshot. It matches existing teams and players by name, and adds missing season assignments without removing existing players or changing current rosters. Empty rosters, missing or ambiguous teams, duplicate player names, and conflicting assignments are reported and skipped. Unmatched players are created as unrostered profiles; re-preview to retry after resolving warnings.
+
+Owners can select a season (including playoffs) and set its roster limit in **Admin → Rosters**. Team pages show the selected season's limit; signing offers use the team's active league season. Seasons without a saved limit use the previous league-wide setting, or 12 for 3's and 20 for 6's if none was saved. If no season is active, signing offers use that same league default. Changing a limit does not remove existing players or restrict administrative roster edits and imports.
 
 When the MyStatsOnline season is labeled as playoffs, select its regular season as the destination. The import preview identifies the linked playoff season; if needed, it is created when the first game is imported. An existing linked playoff season is reused. For schedules containing round labels, the preview offers to build a bracket using the selected best-of series length. All games and series must be complete, match their saved results, and form an unambiguous elimination bracket. Teams entering in round 2 without a round 1 game are treated as first-round byes; later-round byes are not supported. Existing brackets are never replaced. Re-previewing an already imported playoff schedule can build its missing bracket without changing the existing games or player stats. Find the schedule under the playoff season on Schedule and the bracket under Standings → Playoffs.
 
@@ -189,6 +204,20 @@ Each EHL team can be linked to an EA Sports NHL Pro Clubs club by assigning its 
 | POST | `/api/ea-matches/assign` | Assign an EA match to a league game (`ea_match_id`, `game_id`) |
 ## Playoff scheduling
 
-When generating a bracket in the admin Playoffs tab, set the weekday and time (Eastern) for each game. Defaults: 3's Mon games 1-3 and Thu games 4-7; 6's Tue games 1-3 and Wed games 4-7. Times are 9:00 / 9:35 / 10:10 PM, then 9:00 / 9:35 / 10:10 / 10:45 PM. Remaining games are removed once a series is won. The schedule page defaults to the active season's playoff bracket when one exists.
+When generating a bracket in the admin Playoffs tab, set the weekday and time (Eastern) for each game. Defaults: 3's Mon games 1-3 and Thu games 4-7; 6's Tue games 1-3 and Wed games 4-7. Times are 9:00 / 9:35 / 10:10 PM, then 9:00 / 9:35 / 10:10 / 10:45 PM. Unmodified scheduled games are removed once a series is won; manually managed games are kept. The schedule page defaults to the active season's playoff bracket when one exists.
 
-When an admin advances a completed round, remaining teams are reseeded using their saved playoff seeds: the highest faces the lowest, the second highest faces the second lowest, and so on. Tied seeds are ordered by team ID. The bracket shows upcoming matchups once all winners in the preceding round are known.
+Owners can use **Admin → Playoffs → Manage games** on a series to change game numbers, add an unassigned game or create a game, and remove a game from the series without deleting it or its stats. Moving a regular-season game into a playoff series requires confirmation and changes its season. Series wins are recalculated when completed games are added or removed; if the winner changes, review any later-round matchups.
+
+When an admin advances a completed round, remaining teams are reseeded using their saved playoff seeds: the highest faces the lowest, the second highest faces the second lowest, and so on. Tied seeds are ordered by team ID. The bracket shows a team in its next-round slot as soon as every possible remaining result guarantees that slot; uncertain slots remain TBD.
+
+Brackets with season-specific East and West assignments appear on opposite sides when their saved and guaranteed matchups establish those sides. If assignments are missing or a matchup crosses conferences before the final, the standard layout preserves the actual matchups instead. Configure historical assignments in the season's conference/division settings.
+
+## Manager panel and award voting
+
+Voting rules are set per season: default minimum games and auto-close time apply unless an individual award has an override. Leave an override blank to use the default. The five highest-ranked eligible candidates are shown, including a voter's own team, but voting for one's own team is prohibited. Each voter can vote once per award; an admin can remove an individual vote so the voter can vote again while the ballot remains open. Use "Refresh voting status" in the Manager panel after a vote is removed.
+
+The Manager panel shows the voter's available league by default and offers a 3's/6's switch when both are available. Admins can view both active leagues.
+
+Goalie and skater appearances are separate candidates, with minimum games and statistics calculated independently. Votes retain the selected role; award totals and winners remain per player. Older votes remain valid without an inferred role.
+
+Owners and GMs (season roster role) of an **active** season get a **Manager** nav link (manager.html). In Admin > Awards > Owner & GM Voting, open a vote per award for the selected season; managers vote for eligible players (Hart, Norris, Selke, Calder, Vezina, Lady Byng, Jim Gregory, Ted Lindsay, Conn Smythe). Admins can then apply the top vote-getter(s) as the winner. Logic lives in `award-voting.js`.

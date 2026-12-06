@@ -8,20 +8,23 @@ function bracketExportImage(url) {
   });
 }
 
-function bracketExportBox(element, origin) {
+function bracketExportBox(element, origin, scale = 1) {
   const rect = element.getBoundingClientRect();
-  return { x: rect.left - origin.left, y: rect.top - origin.top, width: rect.width, height: rect.height };
+  return { x: (rect.left - origin.left) / scale, y: (rect.top - origin.top) / scale,
+    width: rect.width / scale, height: rect.height / scale };
 }
 
 function bracketExportSnapshot(grid, league, season) {
   const origin = grid.getBoundingClientRect();
-  const box = element => bracketExportBox(element, origin);
+  const scale = grid.offsetWidth ? origin.width / grid.offsetWidth : 1;
+  const box = element => bracketExportBox(element, origin, scale);
   const colors = element => ({
     color1: element.style.getPropertyValue('--team-color-1').trim(),
     color2: element.style.getPropertyValue('--team-color-2').trim(),
   });
   const titles = [...grid.querySelectorAll('.b-round-title')].map(element => ({
     ...box(element), text: element.textContent.trim(),
+    centered: element.classList?.contains('b-center-title') || false,
   }));
   const cards = [...grid.querySelectorAll('.b-series')].map(element => ({
     ...box(element),
@@ -37,11 +40,15 @@ function bracketExportSnapshot(grid, league, season) {
     })),
   }));
   const champElement = grid.querySelector('.b-champ-box');
+  const champName = champElement.querySelector('.b-champ-name');
+  const champLabel = champElement.querySelector('.b-champ-label');
+  const champLogo = champElement.querySelector('.b-champ-logo');
   const champion = { ...box(champElement), ...colors(champElement),
-    name: champElement.querySelector('.b-champ-name').textContent.trim() };
+    name: champName.textContent.trim(), nameBox: box(champName), labelBox: box(champLabel),
+    logo: champLogo ? champLogo.src : '', logoBox: champLogo ? box(champLogo) : null };
   return {
-    width: Math.ceil(origin.width),
-    height: Math.ceil(Math.max(origin.height, champion.y + champion.height + 190)),
+    width: Math.ceil(origin.width / scale),
+    height: Math.ceil(Math.max(origin.height / scale, champion.y + champion.height + 190)),
     league, season, titles, cards, champion,
     paths: [...grid.querySelectorAll('.bracket-svg path')].map(path => path.getAttribute('d')),
   };
@@ -82,7 +89,7 @@ function bracketExportDrawImage(ctx, image, x, y, width, height) {
 }
 
 async function bracketExportPng(snapshot) {
-  const urls = [...new Set(snapshot.cards.flatMap(card => card.rows.map(row => row.logo)).filter(Boolean))];
+  const urls = [...new Set([...snapshot.cards.flatMap(card => card.rows.map(row => row.logo)), snapshot.champion.logo].filter(Boolean))];
   urls.push('/api/site-logo');
   const loaded = await Promise.all(urls.map(bracketExportImage));
   const images = new Map(urls.map((url, i) => [url, loaded[i]]));
@@ -122,7 +129,8 @@ async function bracketExportPng(snapshot) {
   snapshot.titles.forEach(title => {
     ctx.fillStyle = '#a7bdd3';
     ctx.font = '800 11px Inter, Arial, sans-serif';
-    ctx.fillText(title.text.toUpperCase(), title.x, title.y + title.height / 2);
+    ctx.textAlign = title.centered ? 'center' : 'left';
+    ctx.fillText(title.text.toUpperCase(), title.x + (title.centered ? title.width / 2 : 0), title.y + title.height / 2);
   });
   snapshot.cards.forEach(card => {
     ctx.save();
@@ -173,13 +181,17 @@ async function bracketExportPng(snapshot) {
   ctx.strokeStyle = '#a87ee0';
   bracketExportRoundedRect(ctx, champion.x + .5, champion.y + .5, champion.width - 1, champion.height - 1, 7);
   ctx.stroke();
-  ctx.textAlign = 'left';
+  ctx.textAlign = 'center';
   ctx.fillStyle = '#d8c6f4';
   ctx.font = '800 11px Inter, Arial, sans-serif';
-  ctx.fillText('CHAMPION', champion.x + 16, champion.y + 30);
+  ctx.fillText('CHAMPION', champion.x + champion.width / 2, champion.labelBox.y + champion.labelBox.height / 2);
   ctx.fillStyle = '#fff';
   ctx.font = '800 14px Inter, Arial, sans-serif';
-  ctx.fillText(champion.name, champion.x + 16, champion.y + 53, champion.width - 32);
+  ctx.fillText(champion.name, champion.x + champion.width / 2, champion.nameBox.y + champion.nameBox.height / 2, champion.width - 32);
+  if (champion.logo) {
+    const logoBox = champion.logoBox;
+    bracketExportDrawImage(ctx, images.get(champion.logo), logoBox.x, logoBox.y, logoBox.width, logoBox.height);
+  }
 
   const bottom = snapshot.height - 24;
   bracketExportDrawImage(ctx, images.get('/api/site-logo'), right - 125, bottom - 125, 125, 125);
