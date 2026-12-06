@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS games (
   is_forfeit        INTEGER DEFAULT 0,
   forfeit_winner    TEXT DEFAULT NULL,
   game_time         TEXT DEFAULT NULL,
+  series_game_number INTEGER DEFAULT NULL,
   home_shots        INTEGER DEFAULT NULL,
   away_shots        INTEGER DEFAULT NULL
 );

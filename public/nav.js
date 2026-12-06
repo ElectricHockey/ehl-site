@@ -17,6 +17,22 @@ document.addEventListener('click', e => {
   }
 });
 
+function carouselSeasonIds(seasons) {
+  const active = seasons.find(s => s.is_active) || seasons[0];
+  if (!active) return [];
+  const parentId = active.is_playoff && active.parent_season_id != null
+    ? Number(active.parent_season_id) : Number(active.id);
+  return seasons.filter(s => Number(s.id) === parentId ||
+    (s.is_playoff && Number(s.parent_season_id) === parentId)).map(s => s.id);
+}
+
+function carouselSortGames(games, order, limit) {
+  return games.slice().sort((a, b) => {
+    const dateOrder = String(a.date || '').localeCompare(String(b.date || ''));
+    return order * (dateOrder || Number(a.id) - Number(b.id));
+  }).slice(0, limit);
+}
+
 // ── League-first navigation (3's / 6's) ─────────────────────────────────────
 (function () {
   const STORAGE_TYPE = 'ehl_league_type';
@@ -105,15 +121,19 @@ document.addEventListener('click', e => {
       const sRes = await fetch(`/api/seasons?type=${league}`);
       if (!sRes.ok) return;
       const seasons = await sRes.json();
-      const active = seasons.find(s => s.is_active) || seasons[0];
-      if (!active) return;
-
-      const [rRes, uRes] = await Promise.all([
-        fetch(`/api/games?status=final&season_id=${active.id}&limit=8&order=desc`),
-        fetch(`/api/games?status=scheduled&season_id=${active.id}&limit=5&order=asc`),
+      const seasonIds = carouselSeasonIds(seasons);
+      if (!seasonIds.length) return;
+      const fetchGames = async (id, status, limit, order) => {
+        const response = await fetch(`/api/games?status=${status}&season_id=${id}&limit=${limit}&order=${order}`);
+        if (!response.ok) throw new Error(`Could not load carousel ${status} games`);
+        return response.json();
+      };
+      const [recentGroups, upcomingGroups] = await Promise.all([
+        Promise.all(seasonIds.map(id => fetchGames(id, 'final', 8, 'desc'))),
+        Promise.all(seasonIds.map(id => fetchGames(id, 'scheduled', 5, 'asc'))),
       ]);
-      const completed = rRes.ok ? await rRes.json() : [];
-      const scheduled = uRes.ok ? await uRes.json() : [];
+      const completed = carouselSortGames(recentGroups.flat(), -1, 8);
+      const scheduled = carouselSortGames(upcomingGroups.flat(), 1, 5);
       const all = [...completed, ...scheduled];
       if (!all.length) { navCarousel.style.display = 'none'; return; }
 
@@ -148,12 +168,15 @@ document.addEventListener('click', e => {
       const scrollTo = i => {
         const c = cards();
         ci = ((i % c.length) + c.length) % c.length;
-        c[ci].scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+        track.scrollTo({ left: c[ci].offsetLeft - track.offsetLeft - (track.clientWidth - c[ci].offsetWidth) / 2, behavior: 'smooth' });
       };
       navCarousel.querySelector('.nav-carousel-prev').onclick = () => scrollTo(ci - 1);
       navCarousel.querySelector('.nav-carousel-next').onclick = () => scrollTo(ci + 1);
       setInterval(() => scrollTo(ci + 1), 4500);
-    } catch { navCarousel.style.display = 'none'; }
+    } catch (error) {
+      console.error('[nav] Failed to load game carousel:', error);
+      navCarousel.style.display = 'none';
+    }
   })();
   const currentPath = (window.location.pathname.split('/').pop() || 'index.html').toLowerCase();
   const links = [
@@ -211,6 +234,9 @@ document.addEventListener('click', e => {
   const subnav = document.createElement('div');
   subnav.className = 'league-subnav';
   subnav.innerHTML = links.map(buildSubnavItem).join('');
+  const mobileAccountLinks = document.createElement('div');
+  mobileAccountLinks.className = 'nav-mobile-account-links';
+  subnav.appendChild(mobileAccountLinks);
   nav.insertAdjacentElement('afterend', subnav);
 
   const mobileBackdrop = document.createElement('div');
@@ -224,7 +250,23 @@ document.addEventListener('click', e => {
   mobileToggle.setAttribute('aria-expanded', 'false');
   mobileToggle.innerHTML = '☰';
   nav.insertBefore(mobileToggle, portalLink || switcher);
+  function syncMobileAccountLinks() {
+    mobileAccountLinks.replaceChildren();
+    [document.getElementById('nav-admin-link'), document.getElementById('nav-manager-link'), portalLink].filter(link => link && link.style.display !== 'none').forEach(link => {
+      const copy = link.cloneNode(true);
+      copy.removeAttribute('id');
+      copy.className = 'league-subnav-link';
+      mobileAccountLinks.appendChild(copy);
+    });
+  }
+  nav.addEventListener('manager-access-changed', () => {
+    if (document.body.classList.contains('nav-mobile-open')) syncMobileAccountLinks();
+  });
   function setMobileMenuOpen(open) {
+    if (open) {
+      syncMobileAccountLinks();
+      subnav.style.top = `${Math.ceil(nav.getBoundingClientRect().bottom)}px`;
+    }
     document.body.classList.toggle('nav-mobile-open', open);
     mobileToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
     mobileToggle.innerHTML = open ? '✕' : '☰';
@@ -251,7 +293,7 @@ document.addEventListener('click', e => {
     switcher.querySelectorAll('.league-nav-menu-item').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.league === active);
     });
-    subnav.querySelectorAll('.league-subnav-link, .league-subnav-child-link').forEach(a => {
+    subnav.querySelectorAll('[data-base-href]').forEach(a => {
       const baseHref = a.dataset.baseHref || 'index.html';
       const u = new URL(baseHref, window.location.origin);
       u.searchParams.set('league', active);
@@ -297,8 +339,8 @@ document.addEventListener('click', e => {
 
   mobileBackdrop.addEventListener('click', closeMobileMenu);
 
-  subnav.querySelectorAll('a').forEach(a => {
-    a.addEventListener('click', closeMobileMenu);
+  subnav.addEventListener('click', e => {
+    if (e.target.closest('a')) closeMobileMenu();
   });
 
   nav.addEventListener('click', e => {
@@ -315,7 +357,18 @@ document.addEventListener('click', e => {
 
   window.addEventListener('resize', () => {
     if (!isMobile()) closeMobileMenu();
+    else if (document.body.classList.contains('nav-mobile-open')) {
+      subnav.style.top = `${Math.ceil(nav.getBoundingClientRect().bottom)}px`;
+    }
   });
+
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => {
+      if (isMobile() && document.body.classList.contains('nav-mobile-open')) {
+        subnav.style.top = `${Math.ceil(nav.getBoundingClientRect().bottom)}px`;
+      }
+    }).observe(nav);
+  }
 
   renderLeagueNav();
 }());
@@ -407,6 +460,40 @@ document.addEventListener('click', e => {
     showAdminLink();
   }
   refreshAdminAccess();
+}());
+
+// ── Manager nav link ────────────────────────────────────────────────────────
+// Shown only to owners/GMs of an active season (the server decides).
+(function () {
+  const token = localStorage.getItem('ehl_player_token');
+  const nav = document.querySelector('nav');
+  if (!nav) return;
+  const cacheKey = 'ehl_manager_access';
+  const reqHeaders = () => ({ 'X-Player-Token': token || '', 'X-Admin-Token': localStorage.getItem('ehl_admin_token') || '' });
+  function show() {
+    if (document.getElementById('nav-manager-link')) return;
+    const a = document.createElement('a');
+    a.href = 'manager.html';
+    a.id = 'nav-manager-link';
+    a.textContent = 'Manager';
+    if (location.pathname.endsWith('/manager.html')) a.classList.add('active');
+    const anchor = document.getElementById('nav-admin-link') || nav.querySelector('.nav-portal');
+    nav.insertBefore(a, anchor);
+    nav.dispatchEvent(new Event('manager-access-changed'));
+  }
+  if (sessionStorage.getItem(cacheKey) === '1') show();
+  fetch('/api/manager/voting', { headers: reqHeaders() })
+    .then(r => (r.ok ? r.json() : { eligible: false }))
+    .then(d => {
+      sessionStorage.setItem(cacheKey, d.eligible ? '1' : '0');
+      const existing = document.getElementById('nav-manager-link');
+      if (d.eligible) show();
+      else if (existing) {
+        existing.remove();
+        nav.dispatchEvent(new Event('manager-access-changed'));
+      }
+    })
+    .catch(() => {});
 }());
 
 // ── Instant page navigation ─────────────────────────────────────────────────

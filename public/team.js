@@ -292,7 +292,7 @@ async function loadTeamPage() {
       return;
     }
 
-    const { team, roster, skaterStats, goalieStats, recentGames, staff, record, transactions, upcoming } = await statsRes.json();
+    const { team, roster, skaterStats, goalieStats, recentGames, staff, record, transactions, upcoming, rosterLimit } = await statsRes.json();
     if (loadVersion !== _teamLoadVersion) return;
     _recordsData = recordsData;
     document.title = `${team.name} – EHL`;
@@ -345,8 +345,6 @@ async function loadTeamPage() {
       const pa = posOrder[a.position] ?? 6, pb = posOrder[b.position] ?? 6;
       return pa !== pb ? pa - pb : (a.name || '').localeCompare(b.name || '');
     });
-    const rosterLimit = displayedLeague === 'threes' ? 12 : displayedLeague === 'sixes' ? 20 : null;
-
     // Build a map of player name → stats
     const statsMap = {};
     for (const p of skaterStats) statsMap[p.name] = p;

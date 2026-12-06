@@ -296,8 +296,8 @@ function renderCareerTable(seasonTeamStats, isGoalie) {
     }
   }
 
-  // Sort seasons oldest first (ascending season number / sort order)
-  seasonGroups.sort((a, b) => a._sort_val - b._sort_val);
+  // Sort seasons newest first
+  seasonGroups.sort((a, b) => b._sort_val - a._sort_val);
 
   const regularRows = seasonTeamStats.filter(r => !r.is_playoff && !/playoffs?$/i.test(r.season_name || ''));
   const playoffRows = seasonTeamStats.filter(r => r.is_playoff || /playoffs?$/i.test(r.season_name || ''));
@@ -406,9 +406,9 @@ function renderLastGames(lastGames, name, isGoalie) {
     const myScore = onHomeTeam ? g.home_score : g.away_score;
     const oppScore = onHomeTeam ? g.away_score : g.home_score;
     const won = myScore > oppScore;
-    const result = won ? `<span class="result-w">W</span>` : `<span class="result-l">L</span>`;
+    const result = `<span class="${won ? 'result-w' : 'result-l'}">${Number(g.is_overtime) === 1 ? 'OT' : ''}${won ? 'W' : 'L'}</span>`;
     const posCell = `<td style="text-align:center;font-size:0.8rem;color:#8b949e;">${g.position || '–'}</td>`;
-    const score = `${myScore}–${oppScore}${g.is_overtime ? ' OT' : ''}`;
+    const score = `${myScore}–${oppScore}`;
     const date = g.date ? new Date(g.date + 'T00:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
     const ovr = GameRating.calculate(g);
     const ovrCell = `<td style="text-align:center;${ovrStyle(ovr)}">${ovr ?? '–'}</td>`;
@@ -537,7 +537,7 @@ function renderPlayerRecords(holdings) {
     const trs = rows.map(r => {
       const scope = r.scope === 'league' ? '🏆 League' : `🏒 ${r.team_name || 'Team'}`;
       const lt = r.league_type === 'threes' ? "3's" : r.league_type === 'sixes' ? "6's" : '';
-      let extra = r.season_name ? `<span style="color:#8b949e;font-size:0.78rem;">Season: ${r.season_name}</span>` : '';
+      let extra = r.season_name ? `<span style="color:#8b949e;font-size:0.78rem;">${r.season_name}</span>` : '';
       // Single-game records: show clickable game link
       if (r.category === 'singlegame' && r.game_id) {
         const d = r.date ? new Date(r.date).toLocaleDateString() : '';
@@ -607,18 +607,26 @@ function renderLeagueSections(seasonTeamStats, lastGames, isGoalie, holdings, pr
 
   const awardsContent = playerAwards === null
     ? '<p style="color:#8b949e;padding:1.5rem 0;">Loading awards…</p>'
-    : renderPlayerAwards(playerAwards || []);
+    : renderPlayerAwards((playerAwards || []).filter(a => a.league_type === selectedLt));
 
   return `<div class="lt-tabs">${tabButtons}</div>
     <div class="lt-panel" id="lt-panel-stats">
       ${statsContent}
     </div>
     <div class="lt-panel" id="lt-panel-records" style="display:none;">
-      ${holdings === null ? '<p style="color:#8b949e;padding:1.5rem 0;">Loading records…</p>' : renderPlayerRecords(holdings || [])}
+      ${holdings === null ? '<p style="color:#8b949e;padding:1.5rem 0;">Loading records…</p>' : renderPlayerRecords((holdings || []).filter(h => h.league_type === selectedLt))}
     </div>
     <div class="lt-panel" id="lt-panel-awards" style="display:none;">
       ${awardsContent}
     </div>`;
+}
+
+function renderLeagueAchievementCounts(items, label, icon, suffix) {
+  return [LT_THREES, LT_SIXES].map(league => {
+    const count = items.filter(item => item.league_type === league).length;
+    const leagueLabel = league === LT_THREES ? "3's" : "6's";
+    return `<div class="phl-info-row"><span class="phl-info-label">${leagueLabel} ${label}</span><span class="phl-info-value" style="color:#e3b341;">${icon} ${count} ${suffix}</span></div>`;
+  }).join('');
 }
 
 function renderPlayerAwards(awards) {
@@ -628,11 +636,11 @@ function renderPlayerAwards(awards) {
   const bySeason = {};
   for (const a of awards) {
     const key = a.season_id;
-    if (!bySeason[key]) bySeason[key] = { season_name: a.season_name, league_type: a.league_type, awards: [] };
+    if (!bySeason[key]) bySeason[key] = { season_name: a.season_name, league_type: a.league_type, sort: getSeasonSortVal(a.season_name, a.season_sort_order, Number(key)), id: Number(key) || 0, awards: [] };
     bySeason[key].awards.push(a);
   }
 
-  return Object.values(bySeason).map(s => `
+  return Object.values(bySeason).sort((a, b) => b.sort - a.sort || b.id - a.id).map(s => `
     <h3 style="font-size:0.88rem;text-transform:uppercase;letter-spacing:0.08em;color:#8b949e;margin:1.25rem 0 0.6rem;">${s.season_name}${s.league_type === LT_THREES ? " · 3's" : s.league_type === LT_SIXES ? " · 6's" : ''}</h3>
     <div style="display:flex;flex-wrap:wrap;gap:0.75rem;">
       ${s.awards.map(a => `
@@ -839,22 +847,23 @@ async function loadPlayer() {
     recordsPromise.then(({ data, error }) => {
       const holdings = data?.holdings || [];
       root.querySelectorAll('[id="lt-panel-records"]').forEach(panel => {
-        panel.innerHTML = error ? '<p class="error">Could not load player records.</p>' : renderPlayerRecords(holdings);
+        panel.innerHTML = error ? '<p class="error">Could not load player records.</p>'
+          : renderPlayerRecords(holdings.filter(h => h.league_type === preferredLt));
       });
       const summary = root.querySelector('[data-player-extra-summary="records"]');
       if (summary) summary.innerHTML = error ? '<div class="phl-info-row">Records unavailable</div>'
-        : holdings.length ? `<div class="phl-info-row"><span class="phl-info-label">Records</span><span class="phl-info-value" style="color:#e3b341;">🏆 ${holdings.length} held</span></div>` : '';
+        : renderLeagueAchievementCounts(holdings, 'Records', '🏆', 'held');
       if (error) console.error('[player] records failed:', error);
     });
     awardsPromise.then(({ data, error }) => {
       const awards = data || [];
       root.querySelectorAll('[id="lt-panel-awards"]').forEach(panel => {
         panel.innerHTML = error ? '<p class="error">Could not load player awards.</p>'
-          : renderPlayerAwards(awards);
+          : renderPlayerAwards(awards.filter(a => a.league_type === preferredLt));
       });
       const summary = root.querySelector('[data-player-extra-summary="awards"]');
       if (summary) summary.innerHTML = error ? '<div class="phl-info-row">Awards unavailable</div>'
-        : awards.length ? `<div class="phl-info-row"><span class="phl-info-label">Awards</span><span class="phl-info-value" style="color:#e3b341;">🥇 ${awards.length} won</span></div>` : '';
+        : renderLeagueAchievementCounts(awards, 'Awards', '🥇', 'won');
       if (error) console.error('[player] awards failed:', error);
     });
 

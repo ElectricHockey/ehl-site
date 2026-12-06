@@ -45,8 +45,10 @@ const pool = new Pool({
 
 // Bump this whenever initSchema or seed data changes. The marker prevents every
 // serverless cold start from replaying dozens of already-applied DDL statements.
-const SCHEMA_VERSION = '2026-11-11.1';
-const SCHEMA_LOCK_ID = 4540492; // "EHL" as a stable PostgreSQL advisory-lock key
+const SCHEMA_VERSION = '2026-12-06.5';
+// Use a different key from the legacy session lock, which can remain held by
+// a pooled backend after its client disconnects.
+const SCHEMA_LOCK_ID = 4540493;
 
 // Critical: handle idle connection errors so they don't crash the process.
 // Without this, Vercel functions get FUNCTION_INVOCATION_FAILED on stale connections.
@@ -292,6 +294,7 @@ async function initSchema() {
       season_id         INTEGER,
       is_overtime       INTEGER DEFAULT 0,
       playoff_series_id INTEGER,
+      series_game_number INTEGER DEFAULT NULL,
       is_forfeit        INTEGER DEFAULT 0,
       forfeit_winner    TEXT DEFAULT NULL,
       home_shots        INTEGER DEFAULT NULL,
@@ -468,6 +471,29 @@ async function initSchema() {
       notes       TEXT,
       PRIMARY KEY (season_id, award_key)
     )`,
+    `CREATE TABLE IF NOT EXISTS award_ballots (
+      season_id   INTEGER NOT NULL REFERENCES seasons(id) ON DELETE CASCADE,
+      award_key   TEXT NOT NULL,
+      is_open     INTEGER NOT NULL DEFAULT 1,
+      created_at  TIMESTAMPTZ DEFAULT NOW(),
+      PRIMARY KEY (season_id, award_key)
+    )`,
+    `CREATE TABLE IF NOT EXISTS award_vote_defaults (
+      season_id INTEGER PRIMARY KEY REFERENCES seasons(id) ON DELETE CASCADE,
+      min_gp INTEGER NOT NULL DEFAULT 0,
+      closes_at TIMESTAMPTZ
+    )`,
+    `CREATE TABLE IF NOT EXISTS award_votes (
+      id             SERIAL PRIMARY KEY,
+      season_id      INTEGER NOT NULL REFERENCES seasons(id) ON DELETE CASCADE,
+      award_key      TEXT NOT NULL,
+      voter_user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      voter_team_id  INTEGER,
+      player_name    TEXT NOT NULL,
+      candidate_type TEXT,
+      created_at     TIMESTAMPTZ DEFAULT NOW(),
+      UNIQUE(season_id, award_key, voter_user_id)
+    )`,
   ];
 
   for (const sql of tables) {
@@ -517,6 +543,25 @@ async function initSchema() {
 
   // ── 4. Migrations ───────────────────────────────────────────────────
   await pool.query('ALTER TABLE games ADD COLUMN IF NOT EXISTS forfeit_winner TEXT DEFAULT NULL');
+  await pool.query('ALTER TABLE games ADD COLUMN IF NOT EXISTS series_game_number INTEGER DEFAULT NULL');
+  await pool.query('ALTER TABLE award_ballots ADD COLUMN IF NOT EXISTS min_gp INTEGER NOT NULL DEFAULT 0');
+  await pool.query('ALTER TABLE award_ballots ADD COLUMN IF NOT EXISTS closes_at TIMESTAMPTZ DEFAULT NULL');
+  await pool.query('ALTER TABLE award_votes ADD COLUMN IF NOT EXISTS candidate_type TEXT');
+  await pool.query(`DO $$
+    BEGIN
+      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema()
+                     AND table_name = 'award_ballots' AND column_name = 'min_gp_override') THEN
+        ALTER TABLE award_ballots ADD COLUMN min_gp_override INTEGER;
+        ALTER TABLE award_ballots ADD COLUMN closes_at_override TIMESTAMPTZ;
+        UPDATE award_ballots SET min_gp_override = NULLIF(min_gp, 0), closes_at_override = closes_at;
+      END IF;
+    END $$`);
+  // "Jim Gregory Award" is the existing jack_adams award; drop the duplicate.
+  await pool.query("DELETE FROM award_votes WHERE award_key = 'jim_gregory'");
+  await pool.query("DELETE FROM award_ballots WHERE award_key = 'jim_gregory'");
+  await pool.query("DELETE FROM season_awards WHERE award_key = 'jim_gregory'");
+  await pool.query("DELETE FROM award_defs WHERE key = 'jim_gregory'");
+  await pool.query("UPDATE award_defs SET name = 'Jim Gregory Award', description = CASE WHEN description = 'Best Coach' THEN 'GM of the Year' ELSE description END WHERE key = 'jack_adams' AND name = 'Jack Adams Award'");
   // Make password_hash nullable (Discord-only auth, no password needed)
   try {
     await pool.query('ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL');
@@ -692,7 +737,7 @@ async function initSchema() {
     { key: 'lady_byng',       name: 'Lady Byng Memorial Trophy',     description: 'Most Gentlemanly Player',                              is_auto: 0, sort_order: 9 },
     { key: 'conn_smythe',     name: 'Conn Smythe Trophy',            description: 'Playoff MVP',                                          is_auto: 0, sort_order: 10 },
     { key: 'jennings',        name: 'William M. Jennings Trophy',    description: 'Goaltender(s) on team allowing fewest goals',          is_auto: 1, sort_order: 11 },
-    { key: 'jack_adams',      name: 'Jack Adams Award',              description: 'Best Coach',                                           is_auto: 0, sort_order: 12 },
+    { key: 'jack_adams',      name: 'Jim Gregory Award',             description: 'GM of the Year',                                       is_auto: 0, sort_order: 12 },
     { key: 'champion',        name: 'Champion',                      description: 'Playoff Champion',                                     is_auto: 1, sort_order: 13 },
     { key: 'presidents_trophy', name: "President's Trophy",          description: 'Best Regular Season Record',                           is_auto: 1, sort_order: 14 },
   ];
@@ -738,8 +783,13 @@ async function ensureSchema() {
 
   const client = await pool.connect();
   try {
-    await client.query('SELECT pg_advisory_lock($1)', [SCHEMA_LOCK_ID]);
-    if (await readSchemaVersion(client) === SCHEMA_VERSION) return false;
+    await client.query('BEGIN');
+    await client.query("SET LOCAL lock_timeout = '15s'");
+    await client.query('SELECT pg_advisory_xact_lock($1)', [SCHEMA_LOCK_ID]);
+    if (await readSchemaVersion(client) === SCHEMA_VERSION) {
+      await client.query('COMMIT');
+      return false;
+    }
 
     await initSchema();
     await seedTeams();
@@ -748,14 +798,15 @@ async function ensureSchema() {
        ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value`,
       [SCHEMA_VERSION]
     );
+    await client.query('COMMIT');
     console.log(`[db] Schema version ${SCHEMA_VERSION} applied.`);
     return true;
+  } catch (err) {
+    try { await client.query('ROLLBACK'); }
+    catch (rollbackErr) { console.error('[db] Schema lock rollback failed:', rollbackErr.message); }
+    throw err;
   } finally {
-    try {
-      await client.query('SELECT pg_advisory_unlock($1)', [SCHEMA_LOCK_ID]);
-    } finally {
-      client.release();
-    }
+    client.release();
   }
 }
 

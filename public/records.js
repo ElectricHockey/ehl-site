@@ -136,7 +136,7 @@ function renderAllTime(career) {
 function renderSeasonal(seasonal, goalieSeasonMinGP) {
   function meta(r) {
     if (!r) return '';
-    const s = r.season_name ? `Season: ${r.season_name}` : '';
+    const s = r.season_name || '';
     const g = r.gp ? `GP ${r.gp}` : '';
     return `<span class="rec-meta">${[s, g].filter(Boolean).join(' | ')}</span>`;
   }

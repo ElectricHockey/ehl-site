@@ -734,6 +734,12 @@ function buildPickerGameData(game) {
   };
 }
 
+function eaMatchLocalDate(match) {
+  if (!match.timestamp) return match.date || null;
+  const date = new Date(Number(match.timestamp) * 1000);
+  return Number.isFinite(date.getTime()) ? GameTime.localParts(date).date : null;
+}
+
 function processEAMatchesInBrowser(raw, game) {
   const rows = Array.isArray(raw) ? raw : (Array.isArray(raw?.raw) ? raw.raw : []);
   const homeClubId = String(game.home_team.ea_club_id || '');
@@ -750,7 +756,7 @@ function processEAMatchesInBrowser(raw, game) {
     return {
       matchId: m.matchId,
       timestamp: m.timestamp || 0,
-      date: m.timestamp ? new Date(m.timestamp * 1000).toISOString().split('T')[0] : null,
+      date: eaMatchLocalDate(m),
       result: mapEAResultToBadge(myClub.result),
       isOvertime,
       homeScore: Number(myClub.score) || 0,
@@ -1075,7 +1081,7 @@ function renderPickerMatches(data, gameId) {
           <div class="ea-match-opponent">vs ${m.opponentClubName}
             ${m.isScheduledOpponent ? '<span class="scheduled-tag">⭐ scheduled opponent</span>' : ''}
           </div>
-          <div class="ea-match-meta">${m.date || 'Unknown date'}
+          <div class="ea-match-meta">${eaMatchLocalDate(m) || 'Unknown date'}
             ${isAssigned ? ' · <strong style="color:#58a6ff;">Currently assigned</strong>' : ''}
           </div>
           ${m.players && m.players.length > 0 ? `

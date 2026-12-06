@@ -4,13 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Admin – EHL</title>
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=mobile-3" />
   <link rel="preload" href="/api/site-logo" as="image" fetchpriority="high" />
-  <script src="nav.js" defer></script>
+  <script src="nav.js?v=manager-mobile-2" defer></script>
   <script src="notifications.js" defer></script>
   <script src="game-time.js?v=1" defer></script>
   <script src="game-stats-editor.js?v=local-time-1" defer></script>
-  <script src="admin.js?v=players-pagination-1" defer></script>
+  <script src="admin.js?v=award-votes-5" defer></script>
   <style>
     #login-section { max-width:380px;margin:3rem auto;background:#161b22;border:1px solid #30363d;border-radius:10px;padding:2rem 2.5rem; }
     #login-section h2 { margin-bottom:1rem; }
@@ -34,6 +34,14 @@
     .admin-tab-btn:hover:not(.active) { border-color:#8b949e;color:#c9d1d9; }
     .admin-section { display:none; }
     .admin-section.active { display:block; }
+    @media (max-width: 700px) {
+      #award-votes-section { min-width: 0; }
+      #award-votes-section button { min-height: 44px; white-space: normal; }
+      #award-votes-section .award-vote-rules { align-items: stretch !important; }
+      #award-votes-section .award-vote-rules label { display: flex; flex-direction: column; flex: 1 1 12rem; min-width: 0; gap: 0.25rem; }
+      #award-votes-section .award-vote-rules input { width: 100% !important; min-width: 0; max-width: 100%; box-sizing: border-box; min-height: 44px; }
+      #award-votes-section .award-vote-tally { overflow-wrap: anywhere; }
+    }
     /* Admin league switcher */
     .admin-league-bar { display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;margin-bottom:1rem;padding:0.6rem 0.75rem;background:#161b22;border:1px solid #30363d;border-radius:8px; }
     .admin-league-btn { display:flex;align-items:center;gap:0.4rem;padding:0.35rem 0.9rem;border-radius:20px;border:1px solid #30363d;background:#21262d;color:#8b949e;cursor:pointer;font-size:0.88rem;font-weight:600;transition:all 0.15s; }
@@ -52,6 +60,11 @@
     .award-card-winners { font-size:0.82rem;color:#c9d1d9;min-height:1.5rem; }
     .award-card-winner-name { color:#3fb950;font-weight:600; }
     .award-card-edit { align-self:flex-end;font-size:0.78rem;padding:0.2rem 0.6rem; }
+    .similar-player-list { padding:0;list-style:none;display:grid;gap:0.65rem; }
+    .similar-player-list li { display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;border-bottom:1px solid #30363d;padding-bottom:0.65rem; }
+    .similar-player-list li > span { flex:1 1 300px;overflow-wrap:anywhere; }
+    .similar-player-list label { display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap; }
+    .similar-player-list select { max-width:100%; }
   </style>
 </head>
 <body>
@@ -292,6 +305,15 @@
 
       <!-- ── Roster tab ──────────────────────────────────────── -->
       <div id="admin-tab-roster" class="admin-section">
+        <div class="form-section" style="margin-bottom:1.5rem;">
+          <h2>Season Roster Limit</h2>
+          <p style="color:#8b949e;font-size:0.85rem;">Select a season above to set its limit. Team pages show that season's limit; signing offers use the active season's limit. Existing rosters and admin imports are not changed.</p>
+          <form id="roster-limits-form" onsubmit="saveRosterLimits(event)" style="display:flex;align-items:end;gap:0.75rem;flex-wrap:wrap;">
+            <div class="form-group"><label for="roster-limit">Roster limit</label><input id="roster-limit" type="number" min="1" max="999" step="1" required /></div>
+            <button id="roster-limits-save" type="submit" class="btn-primary" disabled>Save limit</button>
+          </form>
+          <p id="roster-limits-status" role="status" style="font-size:0.85rem;"></p>
+        </div>
         <h2>Roster Management</h2>
         <div class="form-section" style="display:flex;align-items:center;gap:1rem;flex-wrap:wrap;margin-bottom:1rem;">
           <label for="roster-team-select" style="color:#8b949e;font-size:0.9rem;">Team:</label>
@@ -355,6 +377,7 @@
         <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap;margin:0.75rem 0;">
           <label for="admin-player-search">Search players:</label>
           <input id="admin-player-search" type="search" placeholder="Player name" oninput="filterAdminPlayers()" />
+          <button type="button" class="btn-secondary" id="admin-player-duplicates-toggle" aria-expanded="false" aria-controls="admin-player-duplicates" onclick="toggleSimilarPlayers()">Find similar names</button>
           <label for="admin-player-limit">Show:</label>
           <select id="admin-player-limit" onchange="filterAdminPlayers()">
             <option value="10" selected>10</option><option value="25">25</option><option value="50">50</option><option value="0">All</option>
@@ -363,6 +386,7 @@
           <span id="admin-player-page" aria-live="polite"></span>
           <button type="button" class="btn-secondary" id="admin-player-next" onclick="changeAdminPlayerPage(1)">Next</button>
         </div>
+        <div id="admin-player-duplicates" class="form-section" hidden aria-live="polite"></div>
         <div class="admin-table-wrap">
           <table id="players-table">
             <thead><tr><th>ID</th><th>#</th><th>Name</th><th>Position</th><th>Discord</th><th>Actions</th></tr></thead>
@@ -450,7 +474,7 @@
           Supported formats: PNG, JPG, GIF, WebP, SVG (max 10 MB).
         </p>
 
-        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:1.25rem;">
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),1fr));gap:1.25rem;">
 
           <!-- 3's League Logo -->
           <div class="form-section">
@@ -544,6 +568,60 @@
 
       <!-- ── Import tab ────────────────────────────────────── -->
       <div id="admin-tab-import" class="admin-section">
+        <h2 style="margin-bottom:0.5rem;">Import TeamLinkt Season</h2>
+        <p style="color:#8b949e;font-size:0.9rem;max-width:680px;">Imports games and available player stats. Ambiguous or inconsistent player stats are omitted and listed for review. Existing games are skipped and their stats are not updated. Playoff games go into "&lt;season&gt; Playoffs" with a bracket.</p>
+        <div class="form-section" style="max-width:680px;margin-bottom:1.5rem;">
+          <div class="form-group" style="flex-direction:column;margin-bottom:0.75rem;">
+            <label for="tl-season">TeamLinkt season</label>
+            <select id="tl-season">
+              <option value="1">TeamLinkt Season 1</option>
+              <option value="2">TeamLinkt Season 2</option>
+              <option value="3">TeamLinkt Season 3</option>
+              <option value="4">TeamLinkt Season 4</option>
+            </select>
+          </div>
+          <div class="form-group" style="flex-direction:column;margin-bottom:0.75rem;">
+            <label for="tl-dest-season">Import into season</label>
+            <select id="tl-dest-season"><option value="">– Create new season –</option></select>
+          </div>
+          <div id="tl-new-season-fields">
+            <div class="form-group" style="flex-direction:column;margin-bottom:0.75rem;">
+              <label for="tl-season-name">New season name</label>
+              <input type="text" id="tl-season-name" placeholder="e.g. Season 1" />
+            </div>
+            <div class="form-group" style="flex-direction:column;margin-bottom:0.75rem;">
+              <label for="tl-league-type">League type</label>
+              <select id="tl-league-type">
+                <option value="threes">3's (Threes)</option>
+                <option value="sixes">6's (Sixes)</option>
+              </select>
+            </div>
+          </div>
+          <button class="btn btn-primary" id="tl-import-btn" onclick="runTeamLinktImport()">Import TeamLinkt season</button>
+          <div id="tl-import-status" role="status" style="display:none;margin-top:0.75rem;padding:0.75rem 1rem;border-radius:6px;font-size:0.88rem;white-space:pre-wrap;max-height:400px;overflow:auto;"></div>
+        </div>
+        <hr style="border:0;border-top:1px solid #30363d;margin:2rem 0;">
+
+        <h2 style="margin-bottom:0.5rem;">Import MyStatsOnline Rosters</h2>
+        <p style="color:#8b949e;font-size:0.9rem;max-width:680px;">Preview the roster currently shown by MyStatsOnline for each standings team. Existing season assignments are preserved; conflicts and unmatched teams are reported.</p>
+        <div class="form-section" style="max-width:680px;margin-bottom:1.5rem;">
+          <div class="form-group" style="flex-direction:column;margin-bottom:0.75rem;">
+            <label for="mso-roster-season">Import into season</label>
+            <select id="mso-roster-season"><option value="">– Select a season –</option></select>
+          </div>
+          <div class="form-group" style="flex-direction:column;margin-bottom:0.75rem;">
+            <label for="mso-roster-url">MyStatsOnline standings URL</label>
+            <input id="mso-roster-url" type="url" placeholder="https://www.mystatsonline.com/hockey/visitor/league/standings/standings_hockey.aspx?IDLeague=73879" />
+          </div>
+          <div class="form-group" style="flex-direction:column;margin-bottom:0.75rem;">
+            <label for="mso-roster-source-season">MyStatsOnline season ID</label>
+            <input id="mso-roster-source-season" inputmode="numeric" placeholder="e.g. 107768 (or include IDSeason in the URL)" />
+          </div>
+          <button class="btn btn-primary" id="mso-roster-preview-btn" onclick="previewMsoRosters()">Preview rosters</button>
+          <button class="btn btn-primary" id="mso-roster-import-btn" onclick="importMsoRosters()" hidden>Import previewed rosters</button>
+          <pre id="mso-roster-status" role="status" style="white-space:pre-wrap;max-height:350px;overflow:auto;color:#8b949e;"></pre>
+        </div>
+        <hr style="border:0;border-top:1px solid #30363d;margin:2rem 0;">
         <h2 style="margin-bottom:0.5rem;">Import MyStatsOnline Schedule</h2>
         <p style="color:#8b949e;font-size:0.9rem;max-width:680px;">Preview a season schedule, then import its games and available player stats into an existing season. Games already in the season are skipped without changing their scores or stats.</p>
         <div class="form-section" style="max-width:680px;margin-bottom:1.5rem;">
@@ -814,7 +892,18 @@
         </div>
 
         <!-- Award cards grid -->
-        <div id="awards-grid" style="display:none;display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:1rem;margin-bottom:2rem;"></div>
+        <div id="awards-grid" style="display:none;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(260px,100%),1fr));gap:1rem;margin-bottom:2rem;"></div>
+
+        <div id="award-votes-section" style="margin-bottom:2rem;">
+          <h3 style="margin:0 0 0.25rem;">🗳️ Owner &amp; GM Voting</h3>
+          <p style="color:#8b949e;font-size:0.83rem;margin:0 0 0.75rem;">Open votes for this season so owners and GMs can vote from the Manager panel (active season only). Apply the top vote-getter as the award winner when done.</p>
+          <div style="margin-bottom:0.75rem;display:flex;gap:0.5rem;flex-wrap:wrap;">
+            <button onclick="setAwardBallot('all', true)">Open all votes</button>
+            <button onclick="setAwardBallot('all', false)">Close all votes</button>
+            <button onclick="loadAwardVotes()">Refresh</button>
+          </div>
+          <div id="award-votes-body"></div>
+        </div>
 
         <!-- Award Settings -->
         <div id="awards-settings-section" style="display:none;margin-top:1.5rem;border-top:1px solid #30363d;padding-top:1.25rem;">
