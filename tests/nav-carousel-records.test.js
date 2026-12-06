@@ -47,6 +47,56 @@ test('mobile sign-in links to the player portal and reflects the session', () =>
   }
 });
 
+test('manager access waits for admin authentication and notifies the mobile menu', async () => {
+  const source = nav.slice(nav.indexOf('const adminAccessReady ='), nav.indexOf('// ── Instant page navigation'));
+  const storage = () => {
+    const values = new Map();
+    return {
+      getItem: key => values.get(key) || null,
+      setItem: (key, value) => values.set(key, value),
+      removeItem: key => values.delete(key),
+    };
+  };
+  const localStorage = storage();
+  localStorage.setItem('ehl_player_token', 'player');
+  const sessionStorage = storage();
+  const elements = { 'nav-admin-link': { style: { display: 'none' } } };
+  const events = [], calls = [];
+  const navElement = {
+    dispatchEvent: event => events.push(event.type),
+    insertBefore: link => { elements[link.id] = link; },
+    querySelector: () => null,
+  };
+  let resolveLogin;
+  const login = new Promise(resolve => { resolveLogin = resolve; });
+  const context = vm.createContext({
+    document: {
+      getElementById: id => elements[id] || null,
+      querySelector: () => navElement,
+      createElement: () => ({ classList: { add() {} }, remove() { delete elements[this.id]; } }),
+    },
+    localStorage, sessionStorage,
+    location: { pathname: '/index.html' },
+    Event: class { constructor(type) { this.type = type; } },
+    fetch: (url, options) => {
+      calls.push({ url, options });
+      if (url === '/api/auth/login') return login;
+      if (url === '/api/manager/voting') return Promise.resolve({ ok: true, json: async () => ({ eligible: true }) });
+      throw new Error(`Unexpected request: ${url}`);
+    },
+    console,
+  });
+  vm.runInContext(source, context);
+  assert.deepEqual(calls.map(c => c.url), ['/api/auth/login']);
+  resolveLogin({ ok: true, json: async () => ({ token: 'admin', role: 'owner', username: 'Owner' }) });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(elements['nav-admin-link'].style.display, '');
+  assert.equal(calls[1].options.headers['X-Admin-Token'], 'admin');
+  assert.equal(elements['nav-manager-link'].href, 'manager.html');
+  assert.ok(events.includes('admin-access-changed'));
+  assert.ok(events.includes('manager-access-changed'));
+});
+
 test('season records display the season name without a redundant prefix', () => {
   const records = fs.readFileSync(require.resolve('../public/records.js'), 'utf8');
   const context = vm.createContext({ document: { addEventListener() {} } });

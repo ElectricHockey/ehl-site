@@ -2053,8 +2053,8 @@ nav.league-nav-mode #notif-bell-wrap {
     .nav-mobile-account-links {
       display: grid;
       gap: .45rem;
-      border-top: 1px solid var(--border);
-      padding-top: .5rem;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: .5rem;
     }
     .nav-mobile-account-links:empty { display: none; }
     .nav-mobile-account-links .league-subnav-link { display: block; }

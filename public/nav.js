@@ -242,7 +242,7 @@ function carouselSortGames(games, order, limit) {
   subnav.innerHTML = links.map(buildSubnavItem).join('');
   const mobileAccountLinks = document.createElement('div');
   mobileAccountLinks.className = 'nav-mobile-account-links';
-  subnav.appendChild(mobileAccountLinks);
+  subnav.insertBefore(mobileAccountLinks, subnav.firstChild);
   nav.insertAdjacentElement('afterend', subnav);
 
   const mobileBackdrop = document.createElement('div');
@@ -266,6 +266,9 @@ function carouselSortGames(games, order, limit) {
     });
   }
   nav.addEventListener('manager-access-changed', () => {
+    if (document.body.classList.contains('nav-mobile-open')) syncMobileAccountLinks();
+  });
+  nav.addEventListener('admin-access-changed', () => {
     if (document.body.classList.contains('nav-mobile-open')) syncMobileAccountLinks();
   });
   function setMobileMenuOpen(open) {
@@ -382,13 +385,18 @@ function carouselSortGames(games, order, limit) {
 // ── Admin nav link visibility ──────────────────────────────────────────────
 // The Admin link is hidden by default. Show it only when the visitor has an
 // active admin session (owner Discord ID 363915181765427200 or promoted admin).
-(function () {
+const adminAccessReady = (function () {
   const link = document.getElementById('nav-admin-link');
-  if (!link) return;
+  if (!link) return Promise.resolve();
   const validationKey = 'ehl_admin_validated_at';
 
-  function showAdminLink() { link.style.display = ''; }
-  function hideAdminLink() { link.style.display = 'none'; }
+  function setAdminLinkVisible(visible) {
+    link.style.display = visible ? '' : 'none';
+    const nav = document.querySelector('nav');
+    if (nav) nav.dispatchEvent(new Event('admin-access-changed'));
+  }
+  function showAdminLink() { setAdminLinkVisible(true); }
+  function hideAdminLink() { setAdminLinkVisible(false); }
 
   async function refreshAdminAccess() {
     // 1. Validate any cached admin token
@@ -465,7 +473,7 @@ function carouselSortGames(games, order, limit) {
   if (localStorage.getItem('ehl_admin_token')) {
     showAdminLink();
   }
-  refreshAdminAccess();
+  return refreshAdminAccess();
 }());
 
 // ── Manager nav link ────────────────────────────────────────────────────────
@@ -488,7 +496,7 @@ function carouselSortGames(games, order, limit) {
     nav.dispatchEvent(new Event('manager-access-changed'));
   }
   if (sessionStorage.getItem(cacheKey) === '1') show();
-  fetch('/api/manager/voting', { headers: reqHeaders() })
+  adminAccessReady.then(() => fetch('/api/manager/voting', { headers: reqHeaders() }))
     .then(r => (r.ok ? r.json() : { eligible: false }))
     .then(d => {
       sessionStorage.setItem(cacheKey, d.eligible ? '1' : '0');
