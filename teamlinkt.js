@@ -30,7 +30,7 @@ function parseScheduleRow(row) {
   if (!home.name || !away.name) return null;
   return {
     eventId: ev[1],
-    isPlayoff: /^\s*playoff/i.test(String(row['2']).replace(/<[^>]*>/g, '')),
+    isPlayoff: /^\s*playoff/i.test(String(row['2']).replace(/[<>]/g, '')),
     date: decode(row['0']),
     home, away,
     homeTeamId: String(row.home_association_team_id || ''),
