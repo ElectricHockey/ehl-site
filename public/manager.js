@@ -47,7 +47,9 @@
     let body = '';
     if (list === undefined) body = `<button data-load="${id}">${a.is_open ? 'Show candidates &amp; vote' : 'Show candidates'}</button>`;
     else if (!list) body = '<p class="mgr-empty">Loading…</p>';
-    else if (!list.length) body = '<p class="mgr-empty">No eligible candidates.</p>';
+    else if (!list.length) body = a.key === 'conn_smythe'
+      ? '<p class="mgr-empty">No eligible candidates. Both playoff finalists must be known, and players must meet the minimum games requirement.</p>'
+      : '<p class="mgr-empty">No eligible candidates.</p>';
     else {
       const cols = colsByKey[id] || [];
       body = `<p class="mgr-scroll-hint">Swipe sideways to see all stats.</p><div class="mgr-scroll" role="region" aria-label="${esc(a.name)} candidates" tabindex="0"><table class="mgr-table"><thead><tr><th>Player</th><th>Team</th><th>Pos</th>${cols.map(k => `<th>${esc(k.label)}</th>`).join('')}<th></th></tr></thead><tbody>${

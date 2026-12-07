@@ -51,7 +51,7 @@ const VOTE_AWARDS = {
     criteria: 'Most outstanding player. Limited to statistics only; team success is not a factor.',
     columns: ALL_PLAYER },
   conn_smythe: { scope: 'playoff', pool: 'all',
-    criteria: 'Playoff MVP. Most valuable to team success in the playoffs.',
+    criteria: 'Playoff MVP. Most valuable to team success in the playoffs. Only players from the two finalists are eligible.',
     columns: ALL_PLAYER },
 };
 const VOTE_ORDER = Object.keys(VOTE_AWARDS);
@@ -82,6 +82,29 @@ function gameScope(scope, seasonId) {
           SELECT 1 FROM playoff_series vps WHERE vps.id = g.playoff_series_id AND vps.playoff_id = vp.id))))`;
   }
   return `(g.season_id = ${id} AND g.playoff_series_id IS NULL AND COALESCE(gs.is_playoff, 0) = 0)`;
+}
+
+async function finalistTeams(db, seasonId) {
+  const series = await db.prepare(`
+    SELECT ps.round_number, ps.series_number, ps.high_seed_id, ps.low_seed_id, ps.winner_id
+    FROM playoff_series ps JOIN playoffs p ON p.id = ps.playoff_id
+    WHERE p.season_id = ? ORDER BY ps.round_number, ps.series_number
+  `).all(seasonId);
+  const first = series.filter(s => Number(s.round_number) === 1);
+  if (!first.length) return [];
+  const finalRound = Math.max(Math.ceil(Math.log2(first.length)) + 1, ...series.map(s => Number(s.round_number)));
+  const finals = series.filter(s => Number(s.round_number) === finalRound);
+  let teams;
+  if (finals.length === 1) {
+    teams = [finals[0].high_seed_id, finals[0].low_seed_id];
+  } else if (finals.length === 0 && finalRound > 1) {
+    const semifinals = series.filter(s => Number(s.round_number) === finalRound - 1);
+    teams = semifinals.length === 2 ? semifinals.map(s => s.winner_id) : [];
+  } else {
+    return [];
+  }
+  if (teams.length !== 2 || teams.some(id => !Number.isInteger(Number(id)) || Number(id) <= 0) || Number(teams[0]) === Number(teams[1])) return [];
+  return teams.map(Number);
 }
 
 // Regular-season record per team: 2 pts for a win, 1 for an overtime loss.
@@ -117,6 +140,8 @@ function teamFields(standing) {
 async function candidatesFor(db, season, awardKey) {
   const cfg = VOTE_AWARDS[awardKey];
   if (!cfg) return [];
+  const finalists = awardKey === 'conn_smythe' ? await finalistTeams(db, season.id) : null;
+  if (finalists && !finalists.length) return [];
   const standings = cfg.teamCols ? await teamStandings(db, season.id) : new Map();
 
   if (cfg.pool === 'staff') {
@@ -164,10 +189,10 @@ async function candidatesFor(db, season, awardKey) {
     JOIN games g ON g.id = gps.game_id
     LEFT JOIN seasons gs ON gs.id = g.season_id
     LEFT JOIN teams t ON t.id = gps.team_id
-    WHERE g.status IN ('complete', 'forfeit') AND ${gameScope(cfg.scope, season.id)}${posFilter}
+    WHERE g.status IN ('complete', 'forfeit') AND ${gameScope(cfg.scope, season.id)}${posFilter}${finalists ? ' AND gps.team_id IN (?, ?)' : ''}
     GROUP BY LOWER(BTRIM(gps.player_name)), (UPPER(gps.position) = 'G') IS TRUE
     ORDER BY LOWER(BTRIM(gps.player_name))
-  `).all();
+  `).all(...(finalists || []));
 
   let rookies = null;
   if (cfg.pool === 'rookie') {

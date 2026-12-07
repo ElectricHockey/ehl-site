@@ -215,7 +215,7 @@ test('awards separate goalie and skater games, stats, eligibility and vote choic
       CREATE TEMP TABLE season_rosters (player_id int, season_id int, team_id int, role text) ON COMMIT DROP;
       CREATE TEMP TABLE settings (key text, value text) ON COMMIT DROP;
       CREATE TEMP TABLE playoffs (id int, season_id int, playoff_season_id int) ON COMMIT DROP;
-      CREATE TEMP TABLE playoff_series (id int, playoff_id int) ON COMMIT DROP;
+      CREATE TEMP TABLE playoff_series (id int, playoff_id int, round_number int, series_number int, high_seed_id int, low_seed_id int, winner_id int) ON COMMIT DROP;
       CREATE TEMP TABLE season_player_stats (season_id int, player_name text, games_played int) ON COMMIT DROP;
       CREATE TEMP TABLE award_ballots (season_id int, award_key text, is_open int, min_gp_override int, closes_at_override timestamptz) ON COMMIT DROP;
       CREATE TEMP TABLE award_vote_defaults (season_id int, min_gp int, closes_at timestamptz) ON COMMIT DROP;
@@ -268,10 +268,34 @@ test('awards separate goalie and skater games, stats, eligibility and vote choic
     assert.strictEqual(skater.stats.goals, 5);
     assert.strictEqual((await candidatesFor(db, { id: 1 }, 'lady_byng')).find(c => c.player_name === 'Dual').gp, 2);
     assert.strictEqual((await candidatesFor(db, { id: 1, league_type: 'threes' }, 'calder')).find(c => c.player_name === 'Dual').gp, 2);
-    const playoff = (await candidatesFor(db, { id: 1 }, 'conn_smythe')).filter(c => c.player_name === 'Dual');
+    await client.query(`
+      INSERT INTO playoffs VALUES (1,1,2);
+      INSERT INTO playoff_series VALUES
+        (1,1,1,1,1,3,1), (2,1,1,2,2,4,NULL);
+      INSERT INTO teams VALUES (2, 'Other finalist'), (3, 'Eliminated team');
+      INSERT INTO games VALUES (7,2,NULL,'complete',3,4,2,1,0), (8,2,NULL,'complete',1,2,2,1,0);
+      INSERT INTO game_player_stats (game_id, team_id, player_name, position, goals) VALUES
+        (7,3,'Eliminated','C',10), (7,3,'Dual','C',9), (8,2,'Finalist','C',1);
+      INSERT INTO award_ballots VALUES (1, 'conn_smythe', 1, 0, NULL);
+    `);
+    assert.deepStrictEqual(await candidatesFor(db, { id: 1 }, 'conn_smythe'), []);
+    await client.query('UPDATE playoff_series SET winner_id = 2 WHERE id = 2');
+    const projected = await candidatesFor(db, { id: 1 }, 'conn_smythe');
+    assert.strictEqual(projected.some(c => c.player_name === 'Eliminated'), false);
+    assert.strictEqual(projected.some(c => c.player_name === 'Finalist'), true);
+    const playoff = projected.filter(c => c.player_name === 'Dual');
     assert.strictEqual(playoff.length, 2);
     assert.strictEqual(playoff.find(c => c.candidate_type === 'goalie').stats.gp, 1);
     assert.strictEqual(playoff.find(c => c.candidate_type === 'skater').stats.goals, 4);
+    const conn = { isAdmin: true, userId: 7, params: { seasonId: '1', awardKey: 'conn_smythe' } };
+    response = res();
+    await routes['post /api/manager/voting/:seasonId/:awardKey']({ ...conn, body: { player_name: 'Eliminated', candidate_type: 'skater' } }, response);
+    assert.strictEqual(response.code, 400);
+    await client.query('INSERT INTO playoff_series VALUES (3,1,2,1,1,2,NULL)');
+    assert.strictEqual((await candidatesFor(db, { id: 1 }, 'conn_smythe')).filter(c => c.player_name === 'Dual').length, 2);
+    await client.query('UPDATE playoff_series SET low_seed_id = NULL WHERE id = 3');
+    assert.deepStrictEqual(await candidatesFor(db, { id: 1 }, 'conn_smythe'), []);
+    await client.query('UPDATE playoff_series SET low_seed_id = 2 WHERE id = 3');
     const hart = { isAdmin: true, userId: 7, params: { seasonId: '1', awardKey: 'hart' } };
     response = res();
     await routes['get /api/manager/voting/:seasonId/:awardKey/candidates'](hart, response);
