@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const { Client } = require('pg');
 const GameRating = require('../public/game-rating');
+const { rookieEligibility } = require('../rookie-eligibility');
 
 const connectionString = process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.POSTGRES_URL_NON_POOLING;
 
@@ -22,7 +23,7 @@ test('season and all-time leaders combine name variants without multiplying rost
   };
   try {
     await client.query('BEGIN');
-    for (const table of ['game_player_stats', 'games', 'teams', 'players', 'users', 'season_rosters', 'seasons', 'settings', 'season_player_stats']) {
+    for (const table of ['game_player_stats', 'games', 'teams', 'players', 'users', 'season_rosters', 'seasons', 'settings', 'season_player_stats', 'playoffs', 'playoff_series']) {
       await client.query(`CREATE TEMP TABLE ${table} (LIKE public.${table} INCLUDING DEFAULTS) ON COMMIT DROP`);
     }
     await client.query(`
@@ -48,7 +49,7 @@ test('season and all-time leaders combine name variants without multiplying rost
       const rating = GameRating.sqlExpression('gps', isGoalie);
       return `ROUND(AVG(${rating}), 0) AS overall_rating, SUM(${rating}) AS overall_rating_sum, COUNT(${rating}) AS overall_rating_count`;
     };
-    const context = vm.createContext({ db, ratingAggregate, app: { get(_path, fn) { handler = fn; } } });
+    const context = vm.createContext({ db, ratingAggregate, rookieEligibility, app: { get(_path, fn) { handler = fn; } } });
     vm.runInContext(source.slice(source.indexOf('function gameWinnerSql('), source.indexOf('function capScoreDifferential(')), context);
     vm.runInContext(source.slice(start, end), context);
     for (const query of [{ season_id: '1' }, { league_type: 'sixes', is_playoff: '0' }]) {
