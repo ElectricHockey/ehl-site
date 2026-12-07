@@ -169,7 +169,9 @@ Each EHL team can be linked to an EA Sports NHL Pro Clubs club by assigning its 
    `https://proclubs.ea.com/api/nhl/clubs/matches?matchType=club_private&platform=common-gen5&clubIds=1055`
 2. In the **Admin Panel** (`/admin.html`), click **Edit** next to the team's EA Club ID column and enter the number.
 3. Once two or more league teams have EA Club IDs set, click any team name on the **Standings** page to see recent matches between them — including per-player stats (goals, assists, shots, hits, +/−, TOI, etc.).
-4. Open the **Schedule** page (`/schedule.html`) to see all league games. Click **Pick EA Match** on any game to load that home team's recent EA matches. Select the matching one to link it to the game and auto-fill the score.
+4. Open the **Schedule** page (`/schedule.html`) to see all league games. Click **Pick EA Match** on any game to load recent EA matches, and switch teams if needed. Select the matching one to link it to the game and auto-fill the score.
+
+If EA blocks the server, the picker tries the selected club directly from the browser. EA must permit cross-origin requests for this to work; being able to open the EA link alone is not enough. If both automatic attempts fail, open the link, copy the JSON response, and paste it into the picker, or enter stats manually. For reliable automatic imports when EA blocks the hosting provider or browser, configure `EA_PROXY_URL` to a trusted, access-controlled relay hosted somewhere EA allows. A relay does not guarantee access if EA blocks it too.
 
 ## Pages
 
@@ -217,6 +219,8 @@ Brackets with season-specific East and West assignments appear on opposite sides
 Rookie Watch and Calder eligibility count games from earlier seasons in the same league, including their playoffs, but exclude the selected season's own playoffs and later seasons. Season ordering in the admin panel determines which seasons are earlier. Historical season totals are used when available; overlapping game and historical totals for a season are not added together.
 
 Voting rules are set per season: default minimum games and auto-close time apply unless an individual award has an override. Leave an override blank to use the default. The five highest-ranked eligible candidates are shown, including a voter's own team, but voting for one's own team is prohibited. Each voter can vote once per award; an admin can remove an individual vote so the voter can vote again while the ballot remains open. Use "Refresh voting status" in the Manager panel after a vote is removed.
+
+Conn Smythe candidates are limited to the two playoff finalists. The list is available once both finalists are known, and uses their playoff games with those teams. Existing votes are not automatically removed if the bracket changes; admins can review and remove them.
 
 The Manager panel shows the voter's available league by default and offers a 3's/6's switch when both are available. Admins can view both active leagues.
 

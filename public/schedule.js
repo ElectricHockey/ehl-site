@@ -604,15 +604,19 @@ function closePickerAndEditManually(gameId) {
 
 // ── Paste EA JSON fallback ─────────────────────────────────────────────────
 // Generates the "Paste EA JSON" UI block used when the EA API is unreachable.
+function eaClubMatchesUrl(clubId) {
+  return `https://proclubs.ea.com/api/nhl/clubs/matches?matchType=club_private&platform=common-gen5&clubIds=${encodeURIComponent(clubId)}`;
+}
+
 function pasteEAJsonUI(gameId) {
   const game = allGames.find(g => g.id === gameId);
-  const clubId = (game && game.home_ea_club_id) || 'YOUR_CLUB_ID';
-  const eaLink = `https://proclubs.ea.com/api/nhl/clubs/matches?matchType=club_private&platform=common-gen5&clubIds=${clubId}`;
+  const clubId = game && (pickerSide === 'away' ? game.away_ea_club_id : game.home_ea_club_id);
+  const eaLink = eaClubMatchesUrl(clubId).replace(/&/g, '&amp;');
   return `
-    <details style="margin-top:1rem;padding:0.75rem 1rem;background:#0d1117;border:1px solid #30363d;border-radius:8px;">
+    <details open style="margin-top:1rem;padding:0.75rem 1rem;background:#0d1117;border:1px solid #30363d;border-radius:8px;">
       <summary style="cursor:pointer;color:#58a6ff;font-size:0.85rem;font-weight:600;">📋 Paste EA JSON manually</summary>
       <p style="color:#8b949e;font-size:0.8rem;margin:0.5rem 0 0.4rem;">
-        Open <a href="${eaLink}" target="_blank" style="color:#58a6ff;">this EA API link</a> in your browser, copy the entire JSON response, and paste it below.
+        Open <a href="${eaLink}" target="_blank" rel="noopener noreferrer" style="color:#58a6ff;">this EA API link</a> in your browser, copy the entire JSON response, and paste it below. If EA blocks that link too, enter the stats manually instead.
       </p>
       <textarea id="paste-ea-json" rows="5" placeholder="Paste the EA API JSON response here…" style="width:100%;background:#161b22;border:1px solid #30363d;color:#e6edf3;border-radius:6px;padding:0.5rem;font-size:0.8rem;font-family:monospace;resize:vertical;"></textarea>
       <div style="margin-top:0.5rem;display:flex;gap:0.5rem;align-items:center;">
@@ -627,13 +631,15 @@ function mapEAResultToBadge(result) {
   if (result === '2' || result === 2) return 'L';
   if (result === '5' || result === 5) return 'OTL';
   if (result === '6' || result === 6) return 'OTW';
-  return '?';
+  return String(result ?? '');
 }
 
 function readEAField(player, keys) {
-  if (!player || !Array.isArray(keys)) return undefined;
+  if (!player || typeof player !== 'object' || !Array.isArray(keys)) return undefined;
   for (const k of keys) {
-    if (player[k] !== undefined) return player[k];
+    if (player[k] !== undefined && player[k] !== null && player[k] !== '') return player[k];
+    const key = Object.keys(player).find(name => name.toLowerCase() === k.toLowerCase() && player[name] !== undefined && player[name] !== null && player[name] !== '');
+    if (key !== undefined) return player[key];
   }
   return undefined;
 }
@@ -660,10 +666,10 @@ function mapEAPlayerFromRaw(player) {
   const passPct = readEAField(player, ['passPct', 'skpasspct']) != null ? parseFloat(readEAField(player, ['passPct', 'skpasspct'])) : null;
   const passCompletions = passPct !== null ? Math.round(passAttempts * passPct / 100) : 0;
 
-  const offensiveRating = Number(readEAField(player, ['offensiveRating', 'skoffense'])) || 0;
-  const defensiveRating = Number(readEAField(player, ['defensiveRating', 'skdefense'])) || 0;
-  const teamPlayRating = Number(readEAField(player, ['teamPlayRating', 'skteamplay'])) || 0;
-  let overallRating = Number(readEAField(player, ['overallRating', 'rating', 'skoverall'])) || 0;
+  const offensiveRating = Number(readEAField(player, ['offensiveRating', 'skoffense', 'ratingOffense'])) || 0;
+  const defensiveRating = Number(readEAField(player, ['defensiveRating', 'skdefense', 'ratingDefense'])) || 0;
+  const teamPlayRating = Number(readEAField(player, ['teamPlayRating', 'skteamplay', 'ratingTeamplay'])) || 0;
+  let overallRating = Number(readEAField(player, ['overallRating', 'rating', 'skoverall', 'skrating'])) || 0;
   if (!overallRating && (offensiveRating > 0 || defensiveRating > 0 || teamPlayRating > 0)) {
     overallRating = Math.round((offensiveRating + defensiveRating + teamPlayRating) / 3);
   }
@@ -740,8 +746,19 @@ function eaMatchLocalDate(match) {
   return Number.isFinite(date.getTime()) ? GameTime.localParts(date).date : null;
 }
 
-function processEAMatchesInBrowser(raw, game) {
-  const rows = Array.isArray(raw) ? raw : (Array.isArray(raw?.raw) ? raw.raw : []);
+function processEAMatchesInBrowser(raw, game, side = 'home') {
+  if (!Array.isArray(raw) && !Array.isArray(raw?.raw)) throw new Error('EA response must contain a list of matches');
+  if (side === 'away') {
+    const swapped = { ...game, home_team: game.away_team, away_team: game.home_team };
+    return processEAMatchesInBrowser(raw, swapped).map(m => ({
+      ...m,
+      homeScore: m.awayScore, awayScore: m.homeScore,
+      homeShots: m.awayShots, awayShots: m.homeShots,
+      players: m.awayPlayers, awayPlayers: m.players,
+      result: ({ W: 'L', L: 'W', OTW: 'OTL', OTL: 'OTW' })[m.result] || m.result,
+    }));
+  }
+  const rows = Array.isArray(raw) ? raw : raw.raw;
   const homeClubId = String(game.home_team.ea_club_id || '');
   return rows.map(m => {
     const myClub = m?.clubs?.[homeClubId];
@@ -940,7 +957,7 @@ async function submitPastedEAJson(gameId) {
     const game = allGames.find(g => g.id === gameId);
     if (!game) throw new Error('Game not found');
     const gameData = buildPickerGameData(game);
-    const matches = processEAMatchesInBrowser(rawEa, gameData);
+    const matches = processEAMatchesInBrowser(rawEa, gameData, pickerSide);
     const data = { game: gameData, matches };
     renderPickerMatches(data, gameId);
   } catch (err) {
@@ -960,7 +977,7 @@ async function importEAFromClipboard(gameId) {
     const game = allGames.find(g => g.id === gameId);
     if (!game) throw new Error('Game not found');
     const gameData = buildPickerGameData(game);
-    const matches = processEAMatchesInBrowser(rawEa, gameData);
+    const matches = processEAMatchesInBrowser(rawEa, gameData, pickerSide);
     renderPickerMatches({ game: gameData, matches }, gameId);
     if (errSpan) errSpan.style.display = 'none';
   } catch (err) {
@@ -972,22 +989,30 @@ async function importEAFromClipboard(gameId) {
 }
 
 async function tryBrowserFetchEA(eaUrl) {
-  const res = await fetch(eaUrl, {
-    method: 'GET',
-    credentials: 'omit',
-    cache: 'no-store',
-  });
-  if (!res.ok) throw new Error(`EA request failed (${res.status})`);
-  const text = await res.text();
-  if (!text || !text.trim()) throw new Error('EA response was empty');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
   try {
-    return JSON.parse(text);
-  } catch {
-    throw new Error('EA response was not valid JSON');
+    const res = await fetch(eaUrl, {
+      method: 'GET',
+      credentials: 'omit',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(`EA request failed (${res.status})`);
+    const text = await res.text();
+    if (!text || !text.trim()) throw new Error('EA response was empty');
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error('EA response was not valid JSON');
+    }
+  } finally {
+    clearTimeout(timer);
   }
 }
 
 let pickerSide = 'home';
+let pickerRequestId = 0;
 
 function pickerSideBar(game) {
   if (!game || !game.id) return '';
@@ -1000,6 +1025,8 @@ async function openPicker(gameId, side) {
   if (side) pickerSide = side;
   else if (activePickerGameId !== gameId) pickerSide = 'home';
   activePickerGameId = gameId;
+  const requestId = ++pickerRequestId;
+  const requestedSide = pickerSide;
   const game = allGames.find(g => g.id === gameId);
   const picker = document.getElementById('ea-picker');
   const body = document.getElementById('picker-body');
@@ -1033,14 +1060,35 @@ async function openPicker(gameId, side) {
   }
 
   try {
-    const res = await fetch(`${API}/games/${gameId}/ea-matches?side=${pickerSide}`, { cache: 'no-store' });
+    const res = await fetch(`${API}/games/${gameId}/ea-matches?side=${requestedSide}`, { cache: 'no-store' });
     const data = await res.json().catch(() => ({}));
+    if (requestId !== pickerRequestId || activePickerGameId !== gameId) return;
     if (!res.ok) {
-      throw new Error(data.error || `Failed to load EA matches (HTTP ${res.status})`);
+      const error = new Error(data.error || `Failed to load EA matches (HTTP ${res.status})`);
+      error.status = res.status;
+      throw error;
     }
     renderPickerMatches(data, gameId);
   } catch (err) {
-    body.innerHTML = pickerSideBar(game) + `<p class="picker-error">⚠️ ${err.message || 'Failed to load EA matches.'}</p>`;
+    if (requestId !== pickerRequestId || activePickerGameId !== gameId) return;
+    console.error('[EA picker] Failed to load matches:', err);
+    if (!err.status || err.status >= 500) {
+      body.innerHTML = '<p class="picker-loading">Trying EA directly from your browser…</p>';
+      try {
+        const raw = await tryBrowserFetchEA(eaClubMatchesUrl(sideClubId));
+        if (requestId !== pickerRequestId || activePickerGameId !== gameId) return;
+        const gameData = buildPickerGameData(game);
+        const matches = processEAMatchesInBrowser(raw, gameData, requestedSide);
+        renderPickerMatches({ game: gameData, matches }, gameId);
+        return;
+      } catch (browserError) {
+        if (requestId !== pickerRequestId || activePickerGameId !== gameId) return;
+        console.error('[EA picker] Browser fetch failed:', browserError);
+      }
+    }
+    body.innerHTML = pickerSideBar(game) + '<p class="picker-error"></p>' + pasteEAJsonUI(gameId) +
+      `<button class="btn-secondary" onclick="closePickerAndEditManually(${gameId})">Enter stats manually</button>`;
+    body.querySelector('.picker-error').textContent = err.message || 'Failed to load EA matches.';
   }
 }
 
@@ -1058,9 +1106,10 @@ function renderPickerMatches(data, gameId) {
     return;
   }
 
-  const hint = game.away_team.ea_club_id
-    ? `<p style="color:#8b949e;font-size:0.82rem;padding:0.5rem 1rem 0;">⭐ Highlighted = against ${game.away_team.name} (scheduled opponent).</p>`
-    : `<p style="color:#8b949e;font-size:0.82rem;padding:0.5rem 1rem 0;">Tip: set ${game.away_team.name}'s EA Club ID to auto-highlight.</p>`;
+  const opponent = pickerSide === 'away' ? game.home_team : game.away_team;
+  const hint = opponent.ea_club_id
+    ? `<p style="color:#8b949e;font-size:0.82rem;padding:0.5rem 1rem 0;">⭐ Highlighted = against ${opponent.name} (scheduled opponent).</p>`
+    : `<p style="color:#8b949e;font-size:0.82rem;padding:0.5rem 1rem 0;">Tip: set ${opponent.name}'s EA Club ID to auto-highlight.</p>`;
 
   const items = matches.map((m, idx) => {
     const isAssigned = linkedIds.has(String(m.matchId));
