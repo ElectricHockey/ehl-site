@@ -31,7 +31,10 @@ export default {
         return new Response(`EA returned HTTP ${response.status}`, { status: 502 });
       }
       return new Response(response.body, {
-        headers: { 'Content-Type': response.headers.get('Content-Type') || 'application/json' },
+        headers: {
+          'Content-Type': response.headers.get('Content-Type') || 'application/json',
+          'Cache-Control': 'no-store',
+        },
       });
     } catch (error) {
       console.error('EA relay request failed:', error);

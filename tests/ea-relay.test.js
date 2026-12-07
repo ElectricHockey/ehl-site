@@ -24,6 +24,7 @@ test('relay restricts access and forwards only the EA matches endpoint', async (
   try {
     const result = await worker.fetch(new Request(`https://relay.example${path}&url=https://evil.example`), env);
     assert.equal(result.status, 200);
+    assert.equal(result.headers.get('Cache-Control'), 'no-store');
     assert.equal(await result.text(), '[{"matchId":"5"}]');
     assert.equal(upstream.origin, 'https://proclubs.ea.com');
     assert.equal(upstream.pathname, '/api/nhl/clubs/matches');
