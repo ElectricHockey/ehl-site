@@ -207,7 +207,7 @@ test('awards separate goalie and skater games, stats, eligibility and vote choic
   try {
     await client.query('BEGIN');
     await client.query(`
-      CREATE TEMP TABLE seasons (id int, is_playoff int, parent_season_id int, league_type text, name text, is_active int) ON COMMIT DROP;
+      CREATE TEMP TABLE seasons (id int, is_playoff int, parent_season_id int, league_type text, name text, is_active int, sort_order int DEFAULT 0) ON COMMIT DROP;
       CREATE TEMP TABLE games (id int, season_id int, playoff_series_id int, status text, home_team_id int,
         away_team_id int, home_score int, away_score int, is_overtime int) ON COMMIT DROP;
       CREATE TEMP TABLE teams (id int, name text) ON COMMIT DROP;
@@ -216,6 +216,7 @@ test('awards separate goalie and skater games, stats, eligibility and vote choic
       CREATE TEMP TABLE settings (key text, value text) ON COMMIT DROP;
       CREATE TEMP TABLE playoffs (id int, season_id int, playoff_season_id int) ON COMMIT DROP;
       CREATE TEMP TABLE playoff_series (id int, playoff_id int) ON COMMIT DROP;
+      CREATE TEMP TABLE season_player_stats (season_id int, player_name text, games_played int) ON COMMIT DROP;
       CREATE TEMP TABLE award_ballots (season_id int, award_key text, is_open int, min_gp_override int, closes_at_override timestamptz) ON COMMIT DROP;
       CREATE TEMP TABLE award_vote_defaults (season_id int, min_gp int, closes_at timestamptz) ON COMMIT DROP;
       CREATE TEMP TABLE award_votes (id serial, season_id int, award_key text, voter_user_id int, voter_team_id int,
@@ -225,7 +226,7 @@ test('awards separate goalie and skater games, stats, eligibility and vote choic
         hits int, blocked_shots int, takeaways int, giveaways int, interceptions int, deflections int,
         faceoff_wins int, faceoff_losses int, saves int, shots_against int, goals_against int, shutouts int,
         goalie_wins int, goalie_otw int, goalie_losses int, goalie_otl int) ON COMMIT DROP;
-      INSERT INTO seasons VALUES (1, 0, NULL, 'threes', 'Season', 1), (2, 1, 1, 'threes', 'Playoffs', 1);
+      INSERT INTO seasons (id, is_playoff, parent_season_id, league_type, name, is_active) VALUES (1, 0, NULL, 'threes', 'Season', 1), (2, 1, 1, 'threes', 'Playoffs', 1);
       INSERT INTO teams VALUES (1, 'Team');
       INSERT INTO games VALUES
         (1,1,NULL,'complete',1,2,2,1,0), (2,1,NULL,'complete',1,2,2,1,0),

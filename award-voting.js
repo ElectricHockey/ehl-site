@@ -1,4 +1,5 @@
 'use strict';
+const { rookieEligibility } = require('./rookie-eligibility');
 // Voting for the judged awards. Admins open a ballot per season and award
 // (optionally with a minimum-games rule and an auto-close time); team owners
 // and GMs of an active season vote from the Manager panel.
@@ -67,30 +68,7 @@ async function calderEligible(db, season) {
   const setting = await db.prepare("SELECT value FROM settings WHERE key = 'award_calder_max_prior_gp'").get();
   const parsed = parseInt(setting ? setting.value : '6', 10);
   const maxPriorGP = Number.isNaN(parsed) ? 6 : parsed;
-  const leagueType = season.league_type || '';
-  const rows = await db.prepare(`
-    WITH season_players AS (
-      SELECT DISTINCT gps.player_name
-      FROM game_player_stats gps
-      JOIN games g ON gps.game_id = g.id
-      WHERE g.season_id = ? AND g.status IN ('complete','forfeit')
-    ),
-    prior_counts AS (
-      SELECT gps2.player_name, COUNT(DISTINCT gps2.game_id) AS prior_gp
-      FROM game_player_stats gps2
-      JOIN games g2 ON gps2.game_id = g2.id
-      LEFT JOIN seasons s2 ON g2.season_id = s2.id
-      WHERE g2.status IN ('complete','forfeit')
-        AND g2.season_id != ?
-        AND (s2.league_type = ? OR (? = '' AND (s2.league_type IS NULL OR s2.league_type = '')))
-      GROUP BY gps2.player_name
-    )
-    SELECT sp.player_name, COALESCE(pc.prior_gp, 0) AS prior_gp
-    FROM season_players sp
-    LEFT JOIN prior_counts pc ON sp.player_name = pc.player_name
-    WHERE COALESCE(pc.prior_gp, 0) < ?
-    ORDER BY sp.player_name
-  `).all(season.id, season.id, leagueType, leagueType, maxPriorGP);
+  const rows = await rookieEligibility(db, season.id, maxPriorGP);
   return { rows, maxPriorGP };
 }
 

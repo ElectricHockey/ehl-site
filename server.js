@@ -19,6 +19,7 @@ const { swapSeasonTeam, TeamSwapError } = require('./season-team-swap');
 const { buildSeriesGameSlots, normalizeSlots } = require('./playoff-schedule');
 const { numberSeriesGames, assignSeriesNumber } = require('./playoff-series-games');
 const { pairWinners } = require('./public/playoff-seeding');
+const { rookieEligibility } = require('./rookie-eligibility');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -3362,32 +3363,8 @@ app.get('/api/games/:id/stats', async (req, res) => {
 app.get('/api/stats/rookies', async (req, res) => {
   const seasonId = Number(req.query.season_id);
   if (!seasonId) return res.json({ names: [] });
-  const season = await db.prepare('SELECT * FROM seasons WHERE id = ?').get(seasonId);
-  if (!season) return res.json({ names: [] });
-  const leagueType = season.league_type || '';
-  const rows = await db.prepare(`
-    WITH season_players AS (
-      SELECT DISTINCT LOWER(BTRIM(gps.player_name)) AS player_name
-      FROM game_player_stats gps
-      JOIN games g ON gps.game_id = g.id
-      WHERE g.season_id = ? AND g.status IN ('complete','forfeit')
-    ),
-    prior_counts AS (
-      SELECT LOWER(BTRIM(gps2.player_name)) AS player_name, COUNT(DISTINCT gps2.game_id) AS prior_gp
-      FROM game_player_stats gps2
-      JOIN games g2 ON gps2.game_id = g2.id
-      LEFT JOIN seasons s2 ON g2.season_id = s2.id
-      WHERE g2.status IN ('complete','forfeit')
-        AND g2.season_id != ?
-        AND (s2.league_type = ? OR (? = '' AND (s2.league_type IS NULL OR s2.league_type = '')))
-      GROUP BY LOWER(BTRIM(gps2.player_name))
-    )
-    SELECT sp.player_name
-    FROM season_players sp
-    LEFT JOIN prior_counts pc ON sp.player_name = pc.player_name
-    WHERE COALESCE(pc.prior_gp, 0) <= 5
-  `).all(seasonId, seasonId, leagueType, leagueType);
-  res.json({ names: rows.map(r => r.player_name) });
+  const rows = await rookieEligibility(db, seasonId);
+  res.json({ names: rows.map(r => r.name) });
 });
 
 // ── League stats leaders ───────────────────────────────────────────────────
@@ -7843,32 +7820,7 @@ app.get('/api/admin/awards/season/:seasonId/calder-eligible', requireOwner, asyn
   if (!season) return res.status(404).json({ error: 'Season not found' });
   const minGPRow = await db.prepare("SELECT value FROM settings WHERE key = 'award_calder_max_prior_gp'").get();
   const maxPriorGP = parseInt(minGPRow ? minGPRow.value : '6', 10);
-  const leagueType = season.league_type || '';
-
-  // Single aggregated query to find all season players and their prior GP in this league
-  const rows = await db.prepare(`
-    WITH season_players AS (
-      SELECT DISTINCT gps.player_name
-      FROM game_player_stats gps
-      JOIN games g ON gps.game_id = g.id
-      WHERE g.season_id = ? AND g.status IN ('complete','forfeit')
-    ),
-    prior_counts AS (
-      SELECT gps2.player_name, COUNT(DISTINCT gps2.game_id) AS prior_gp
-      FROM game_player_stats gps2
-      JOIN games g2 ON gps2.game_id = g2.id
-      LEFT JOIN seasons s2 ON g2.season_id = s2.id
-      WHERE g2.status IN ('complete','forfeit')
-        AND g2.season_id != ?
-        AND (s2.league_type = ? OR (? = '' AND (s2.league_type IS NULL OR s2.league_type = '')))
-      GROUP BY gps2.player_name
-    )
-    SELECT sp.player_name, COALESCE(pc.prior_gp, 0) AS prior_gp
-    FROM season_players sp
-    LEFT JOIN prior_counts pc ON sp.player_name = pc.player_name
-    WHERE COALESCE(pc.prior_gp, 0) < ?
-    ORDER BY sp.player_name
-  `).all(req.params.seasonId, req.params.seasonId, leagueType, leagueType, maxPriorGP);
+  const rows = await rookieEligibility(db, season.id, maxPriorGP);
 
   res.json({ eligible: rows, max_prior_gp: maxPriorGP });
 });

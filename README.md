@@ -214,6 +214,8 @@ Brackets with season-specific East and West assignments appear on opposite sides
 
 ## Manager panel and award voting
 
+Rookie Watch and Calder eligibility count games from earlier seasons in the same league, including their playoffs, but exclude the selected season's own playoffs and later seasons. Season ordering in the admin panel determines which seasons are earlier. Historical season totals are used when available; overlapping game and historical totals for a season are not added together.
+
 Voting rules are set per season: default minimum games and auto-close time apply unless an individual award has an override. Leave an override blank to use the default. The five highest-ranked eligible candidates are shown, including a voter's own team, but voting for one's own team is prohibited. Each voter can vote once per award; an admin can remove an individual vote so the voter can vote again while the ballot remains open. Use "Refresh voting status" in the Manager panel after a vote is removed.
 
 The Manager panel shows the voter's available league by default and offers a 3's/6's switch when both are available. Admins can view both active leagues.

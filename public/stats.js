@@ -140,7 +140,7 @@ let statsSearchFilter = '';
 let statsTeamFilter   = '';
 let statsPositionFilter = '';
 let statsMinGP = 0;
-let statsPlayerLimit = 10; // 0 = show all
+let statsPlayerLimit = new URLSearchParams(window.location.search).get('view') === 'rookies' ? 0 : 10; // 0 = show all
 
 function onStatsSearch(val) {
   statsSearchFilter = val.toLowerCase().trim();
@@ -234,9 +234,13 @@ async function loadRookies() {
   if (!sid || (rawVal && String(rawVal).startsWith('alltime_'))) { rookieNames = new Set(); return; }
   try {
     const res = await fetch(`${API}/stats/rookies?season_id=${sid}`);
-    const j = res.ok ? await res.json() : { names: [] };
+    if (!res.ok) throw new Error(`Rookie list request failed (${res.status})`);
+    const j = await res.json();
     rookieNames = new Set((j.names || []).map(name => name.trim().toLowerCase()));
-  } catch { rookieNames = new Set(); }
+  } catch (error) {
+    console.error('[stats] Failed to load rookie eligibility:', error);
+    throw error;
+  }
 }
 
 function sortSkaters(key, league) {
@@ -374,7 +378,15 @@ async function loadStats() {
   // Reset team filter on season change; keep name search and position filter
   statsTeamFilter = '';
   rookieNames = null;
-  if (rookieMode) await loadRookies();
+  if (rookieMode) {
+    try {
+      await loadRookies();
+    } catch {
+      document.getElementById('skaters-root').innerHTML = '<p style="color:#f85149">Failed to load rookie eligibility. Please refresh the page.</p>';
+      document.getElementById('goalies-root').innerHTML = '<p style="color:#f85149">Failed to load rookie eligibility. Please refresh the page.</p>';
+      return;
+    }
+  }
   const teamSel = document.getElementById('stats-team-filter');
   if (teamSel) teamSel.value = '';
 
@@ -386,6 +398,8 @@ async function loadStats() {
 if (rookieMode) {
   const t = document.getElementById('page-title');
   if (t) t.textContent = 'Rookie Watch';
+  const limit = document.getElementById('stats-player-limit');
+  if (limit) limit.value = '0';
 }
 
 if (typeof SeasonSelector !== 'undefined') {
