@@ -74,6 +74,24 @@ Admins can add a forfeit in the schedule or mark an existing game as a forfeit f
 
 Schedule and game-editor dates and times are entered and shown in the viewer's local time zone. Game times are stored as Eastern wall-clock time; imports retain their source times. Previously entered times are not automatically corrected.
 
+## Power rankings
+
+The Standings menu includes automatic regular-season power rankings for each league and season. This is an EHL formula, not an official NHL formula: 60% season points percentage, 30% points percentage over the last five games (or all games if fewer), and 10% goal differential per game, scaled from -3 to +3. Each game's goal differential is capped at seven. Points are two for a win and one for an overtime loss or tie; explicit forfeit winners are respected. Equal scores are broken by season points percentage, goal differential per game, team name, then team ID.
+
+Weeks run Monday through Sunday using the stored Eastern game date, starting with the week of the first completed game and continuing through the latest completed game's week, including empty weeks between. An active season with games still scheduled today or later also shows empty weeks through the current week. Each week uses results through that week only; the latest week may be in progress. Movement compares with the immediately preceding week, and a team is marked new when it first plays. Teams with no completed game are not ranked because their historical join dates are unavailable. Playoff games and seasons are excluded. Past rankings are reconstructed from current game records rather than saved snapshots, so corrections can change history; seasons with only cumulative imported stats and no game results cannot be reconstructed.
+
+## Player of the week
+
+The POTW navigation tab selects a forward, defenseman and goalie for each regular-season week, using the same Eastern Monday–Sunday week boundaries as power rankings. Players need at least three games at the relevant position during that week; unrecognized positions do not count, and goalies need at least one shot against across those games. Scores sum weighted game stats over the week, with forward scoring weighted toward goals and assists, defense toward blocks, takeaways and interceptions, and goalie performance toward saves and goals against. Negative plays such as giveaways, penalties and goals against reduce the score. The complete weights are in `player-of-week.js`; derived percentages, overlapping totals and time on ice are not scored separately. Ties are broken by games played, then player name.
+
+Cards show the relevant weekly totals, and goalies' save percentage, goals against per 60 minutes and W-L-OTL record (overtime wins count as wins). GAA is unavailable if any qualifying game lacks time on ice. For players who change teams during a week, totals cover all their qualifying games and the card uses their latest game's team and current branding.
+
+The current week is provisional. Winners appear automatically as POTW awards on their profiles after the week ends; they are reconstructed from game records, so corrections can change historical winners. Players are matched by trimmed, case-insensitive game-stat name, consistent with the site's historical player stats. Seasons with only cumulative stats cannot produce weekly awards.
+
+## Award voting
+
+Managers see seasons with open ballots, even if a different season is active. Owners and GMs can vote for their roster's season; game admins and moderators can vote across leagues, subject to the existing own-team restriction. In the selected season's Awards admin panel, **End voting & apply all winners** closes its configured ballots and applies the top vote-getters with their vote percentages. Tied leaders share the award. Ballots with no votes are closed without changing existing winners.
+
 ## Custom game overalls
 
 Overalls are calculated from each game's statistics, independently of EA ratings. Skaters are rated on scoring, plus/minus, shots, hits, blocks and takeaways, with deductions for giveaways and penalties. Goalies are rated on saves, save percentage, goals against and shutouts; a goalie with no recorded shots against has no rating. Scores are capped at 99, reserved for exceptional performances.
@@ -123,6 +141,8 @@ An owner can also choose an existing season in **Admin → Import**, paste a MyS
 Owners can also preview and import season rosters in **Admin → Import** using a MyStatsOnline standings URL and season ID. The import follows each standings team to the roster currently shown on its team page; MyStatsOnline may not retain a historical roster snapshot. It matches existing teams and players by name, and adds missing season assignments without removing existing players or changing current rosters. Empty rosters, missing or ambiguous teams, duplicate player names, and conflicting assignments are reported and skipped. Unmatched players are created as unrostered profiles; re-preview to retry after resolving warnings.
 
 Owners can select a season (including playoffs) and set its roster limit in **Admin → Rosters**. Team pages show the selected season's limit; signing offers use the team's active league season. Seasons without a saved limit use the previous league-wide setting, or 12 for 3's and 20 for 6's if none was saved. If no season is active, signing offers use that same league default. Changing a limit does not remove existing players or restrict administrative roster edits and imports.
+
+In **Admin → Teams**, selecting a season changes Delete to Remove. Removal clears only that season's team and roster assignments; it is blocked if the team has games, statistics, awards, votes, or linked playoff history, so those records are not deleted accidentally.
 
 When the MyStatsOnline season is labeled as playoffs, select its regular season as the destination. The import preview identifies the linked playoff season; if needed, it is created when the first game is imported. An existing linked playoff season is reused. For schedules containing round labels, the preview offers to build a bracket using the selected best-of series length. All games and series must be complete, match their saved results, and form an unambiguous elimination bracket. Teams entering in round 2 without a round 1 game are treated as first-round byes; later-round byes are not supported. Existing brackets are never replaced. Re-previewing an already imported playoff schedule can build its missing bracket without changing the existing games or player stats. Find the schedule under the playoff season on Schedule and the bracket under Standings → Playoffs.
 
@@ -219,6 +239,10 @@ Brackets with season-specific East and West assignments appear on opposite sides
 Rookie Watch and Calder eligibility count games from earlier seasons in the same league, including their playoffs, but exclude the selected season's own playoffs and later seasons. Season ordering in the admin panel determines which seasons are earlier. Historical season totals are used when available; overlapping game and historical totals for a season are not added together.
 
 Voting rules are set per season: default minimum games and auto-close time apply unless an individual award has an override. Leave an override blank to use the default. The five highest-ranked eligible candidates are shown, including a voter's own team, but voting for one's own team is prohibited. Each voter can vote once per award; an admin can remove an individual vote so the voter can vote again while the ballot remains open. Use "Refresh voting status" in the Manager panel after a vote is removed.
+
+Game admins and moderators can vote in both active leagues from the Manager panel. The site owner can add or remove moderators in the Game Admins tab; moderators have no administrative permissions. All voters are barred from voting for players on their own season roster.
+
+The Game Admins tab can save a pending game admin or moderator assignment for an unregistered player. Set their Discord ID in the Players tab; the assignment activates when they register or sign in with that Discord account. Pending assignments can be changed or removed before activation. Previously linked accounts can also be activated manually in Pending assignments.
 
 Conn Smythe candidates are limited to the two playoff finalists. The list is available once both finalists are known, and uses their playoff games with those teams. Existing votes are not automatically removed if the bracket changes; admins can review and remove them.
 

@@ -44,6 +44,35 @@ test('team league selector and awards show only the selected league', () => {
   assert.equal(context.window.location.href, 'http://localhost/team.html?id=31&league=threes');
 });
 
+test('team awards show team trophies once, while retaining other player awards', () => {
+    const source = fs.readFileSync(require.resolve('../public/team.js'), 'utf8').replace(/\binitTeamPage\(\);\s*$/, '');
+    const context = vm.createContext({ URL, URLSearchParams, window: { location: { href: 'http://localhost/team.html?id=14' } } });
+    vm.runInContext(source, context);
+    vm.runInContext(`
+      _teamLeagueType = 'threes';
+      _teamAwards = {
+        teamAwards: [
+          { season_id: 1, season_name: 'Season 1', league_type: 'threes', award_key: 'champion', award_name: 'Champion', sort_order: 1 },
+          { season_id: 1, season_name: 'Season 1', league_type: 'threes', award_key: 'presidents_trophy', award_name: "President's Trophy", sort_order: 1 }
+        ],
+        playerAwards: [
+          { season_id: 1, season_name: 'Season 1', league_type: 'threes', award_key: 'champion', award_name: 'Champion', player_name: 'Player A', sort_order: 1 },
+          { season_id: 1, season_name: 'Season 1', league_type: 'threes', award_key: 'champion', award_name: 'Champion', player_name: 'Player B', sort_order: 1 },
+          { season_id: 1, season_name: 'Season 1', league_type: 'threes', award_key: 'presidents_trophy', award_name: "President's Trophy", player_name: 'Player A', sort_order: 1 },
+          { season_id: 1, season_name: 'Season 1', league_type: 'threes', award_key: 'hart', award_name: 'Hart Trophy', player_name: 'Player A', sort_order: 1 }
+        ]
+      };
+    `, context);
+    const html = vm.runInContext('renderTeamAwards()', context);
+    assert.equal((html.match(/>Champion</g) || []).length, 1);
+    assert.equal((html.match(/>President's Trophy</g) || []).length, 1);
+    assert.match(html, /Hart Trophy/);
+    assert.match(html, /Player A/);
+    assert.doesNotMatch(html, /Player B/);
+    vm.runInContext("_teamAwards.teamAwards = []; _teamAwards.playerAwards = _teamAwards.playerAwards.filter(a => a.award_key === 'champion')", context);
+    assert.match(vm.runInContext('renderTeamAwards()', context), /No awards on file/);
+  });
+
 test('season stats tabs update their active state and displayed table', () => {
   const source = fs.readFileSync(require.resolve('../public/team.js'), 'utf8').replace(/\binitTeamPage\(\);\s*$/, '');
   const buttons = [0, 1].map(() => ({

@@ -2,7 +2,7 @@
 const { rookieEligibility } = require('./rookie-eligibility');
 // Voting for the judged awards. Admins open a ballot per season and award
 // (optionally with a minimum-games rule and an auto-close time); team owners
-// and GMs of an active season vote from the Manager panel.
+// and GMs, game admins, and moderators vote from the Manager panel.
 
 const SKATER = new Set(['C', 'LW', 'RW', 'F', 'W', 'D', 'LD', 'RD']);
 const DEFENSE = new Set(['D', 'LD', 'RD']);
@@ -290,7 +290,7 @@ function rankCandidates(list, key, standings) {
   return list;
 }
 
-function register(app, { db, requireOwner, requirePlayer }) {
+function register(app, { db, requireOwner, requirePlayer, isOwnerUser = () => false }) {
   const seasonId = v => { const n = Number(v); return Number.isInteger(n) && n > 0 ? n : null; };
   const fakeRes = { status: () => ({ json: () => {} }) };
   const effective = (ballot, defaults) => ({
@@ -308,25 +308,26 @@ function register(app, { db, requireOwner, requirePlayer }) {
     try {
       let adminOk = false;
       if (req.headers['x-admin-token'] || !req.headers['x-player-token']) {
-        requireOwner(req, fakeRes, () => { adminOk = true; });
+        await requireOwner(req, fakeRes, err => { if (err) throw err; adminOk = true; });
       }
       let playerOk = false;
       if (req.headers['x-player-token']) {
         requirePlayer(req, fakeRes, () => { playerOk = true; });
       }
       if (!playerOk) delete req.userId;
-      if (adminOk) req.isAdmin = true;
+      if (adminOk && (!playerOk || Number(req.adminSession.userId) === Number(req.userId))) req.isAdmin = true;
       if (playerOk || adminOk) return next();
       return res.status(401).json({ error: 'Player login required' });
     } catch (e) { return next(e); }
   }
 
   // Players already on the voter's season roster are also off limits.
-  async function ownTeamNames(sid, teamId) {
+  async function ownTeamNames(sid, teamIds) {
+    if (!teamIds.length) return new Set();
     const rows = await db.prepare(`
       SELECT p.name FROM season_rosters sr JOIN players p ON p.id = sr.player_id
-      WHERE sr.season_id = ? AND sr.team_id = ?
-    `).all(sid, teamId);
+      WHERE sr.season_id = ? AND sr.team_id IN (${teamIds.map(() => '?').join(', ')})
+    `).all(sid, ...teamIds);
     return new Set(rows.map(r => norm(r.name)));
   }
 
@@ -334,10 +335,10 @@ function register(app, { db, requireOwner, requirePlayer }) {
     let list = await candidatesFor(db, ctx.season, ctx.key);
     const minGp = Number(ctx.ballot && ctx.ballot.min_gp) || 0;
     if (minGp > 0 && VOTE_AWARDS[ctx.key].pool !== 'staff') list = list.filter(c => c.gp >= minGp);
-    const own = ctx.seat ? await ownTeamNames(ctx.sid, ctx.seat.team_id) : new Set();
+    const own = await ownTeamNames(ctx.sid, ctx.teamIds);
     return list.slice(0, 5).map(c => ({
       ...c,
-      can_vote: !ctx.seat || !((c.team_id != null && Number(c.team_id) === Number(ctx.seat.team_id)) || own.has(norm(c.player_name))),
+      can_vote: !((c.team_id != null && ctx.teamIds.includes(Number(c.team_id))) || own.has(norm(c.player_name))),
     }));
   }
 
@@ -350,13 +351,31 @@ function register(app, { db, requireOwner, requirePlayer }) {
       JOIN seasons s ON s.id = sr.season_id
       LEFT JOIN teams t ON t.id = sr.team_id
       WHERE p.user_id = ? AND sr.role IN ('owner', 'gm')
-        AND s.is_active = 1 AND COALESCE(s.is_playoff, 0) = 0
+        AND COALESCE(s.is_playoff, 0) = 0 AND s.parent_season_id IS NULL
+        AND COALESCE(s.is_disabled, 0) = 0
       ORDER BY s.league_type, s.id
     `).all(userId);
   }
 
   async function seatFor(userId, sid) {
     return (await seatsFor(userId)).find(s => Number(s.season_id) === sid) || null;
+  }
+
+  async function voterRole(req) {
+    if (!req.userId) return null;
+    const user = await db.prepare('SELECT role, discord_id FROM users WHERE id = ?').get(req.userId);
+    if (!user) return null;
+    if (isOwnerUser(user)) return 'admin';
+    return user.role === 'game_admin' || user.role === 'moderator' ? user.role : null;
+  }
+
+  async function rosterTeams(userId, sid, seat) {
+    const rows = userId ? await db.prepare(`
+      SELECT DISTINCT sr.team_id FROM season_rosters sr
+      JOIN players p ON p.id = sr.player_id
+      WHERE p.user_id = ? AND sr.season_id = ? AND sr.team_id IS NOT NULL
+    `).all(userId, sid) : [];
+    return [...new Set([...rows.map(r => Number(r.team_id)), ...(seat && seat.team_id ? [Number(seat.team_id)] : [])])];
   }
 
   async function ballotRow(sid, key) {
@@ -368,13 +387,17 @@ function register(app, { db, requireOwner, requirePlayer }) {
 
   app.get('/api/manager/voting', viewer, async (req, res) => {
     const seats = await seatsFor(req.userId);
+    const role = await voterRole(req);
     let list = seats;
-    if (req.isAdmin) {
+    if (req.isAdmin || role) {
       const active = await db.prepare(`
-        SELECT id AS season_id, name AS season_name, league_type FROM seasons
-        WHERE is_active = 1 AND COALESCE(is_playoff, 0) = 0 ORDER BY league_type, id
+        SELECT DISTINCT s.id AS season_id, s.name AS season_name, s.league_type FROM seasons s
+        JOIN award_ballots b ON b.season_id = s.id
+        WHERE COALESCE(s.is_playoff, 0) = 0 AND s.parent_season_id IS NULL
+          AND COALESCE(s.is_disabled, 0) = 0
+        ORDER BY s.league_type, s.id
       `).all();
-      list = active.map(s => seats.find(x => Number(x.season_id) === Number(s.season_id)) || { ...s, team_name: '', role: 'admin' });
+      list = active.map(s => seats.find(x => Number(x.season_id) === Number(s.season_id)) || { ...s, team_name: '', role: role || 'admin' });
     }
     const ballots = [];
     for (const seat of list) {
@@ -388,20 +411,22 @@ function register(app, { db, requireOwner, requirePlayer }) {
         WHERE b.season_id = ?
       `).all(req.userId || 0, seat.season_id);
       const byKey = new Map(rows.map(r => [r.award_key, effective(r, defaults)]));
-      ballots.push({
-        season_id: seat.season_id, season_name: seat.season_name, league_type: seat.league_type,
-        team_name: seat.team_name, role: seat.role,
-        awards: VOTE_ORDER.filter(k => byKey.has(k)).map(k => ({
+      const awards = VOTE_ORDER.filter(k => byKey.has(k)).map(k => ({
           key: k, name: byKey.get(k).name, image_url: byKey.get(k).image_url,
           criteria: VOTE_AWARDS[k].criteria, is_open: isOpen(byKey.get(k)),
           min_gp: Number(byKey.get(k).min_gp) || 0,
           closes_at: byKey.get(k).closes_at ? new Date(byKey.get(k).closes_at).toISOString() : null,
           my_vote: byKey.get(k).my_vote || null,
           my_vote_type: byKey.get(k).my_vote_type || null,
-        })),
+        }));
+      if (!awards.some(a => a.is_open)) continue;
+      ballots.push({
+        season_id: seat.season_id, season_name: seat.season_name, league_type: seat.league_type,
+        team_name: seat.team_name, role: seat.role,
+        awards,
       });
     }
-    res.json({ eligible: list.length > 0, is_admin: !!req.isAdmin, can_vote: !!req.userId, ballots });
+    res.json({ eligible: !!(seats.length || role || req.isAdmin), is_admin: !!req.isAdmin, can_vote: !!req.userId, ballots });
   });
 
   async function guardBallot(req, res, requireOpen) {
@@ -409,13 +434,18 @@ function register(app, { db, requireOwner, requirePlayer }) {
     const key = req.params.awardKey;
     if (!sid || !VOTE_AWARDS[key]) { res.status(404).json({ error: 'Award not found' }); return null; }
     const seat = await seatFor(req.userId, sid);
-    if (!seat && !req.isAdmin) { res.status(403).json({ error: 'Only owners and GMs of the active season can vote' }); return null; }
+    const role = await voterRole(req);
+    if (!seat && !role && !req.isAdmin) { res.status(403).json({ error: 'Voting is limited to season managers, game admins, and moderators' }); return null; }
     if (requireOpen && !req.userId) { res.status(403).json({ error: 'Log in through the Player Portal to vote' }); return null; }
+    const season = await db.prepare('SELECT * FROM seasons WHERE id = ?').get(sid);
+    if (!season || Number(season.is_playoff) || season.parent_season_id || Number(season.is_disabled)) {
+      res.status(403).json({ error: 'Voting is available only for visible regular seasons' }); return null;
+    }
     const ballot = await ballotRow(sid, key);
     if (!ballot) { res.status(404).json({ error: 'Voting has not been set up for this award' }); return null; }
     if (requireOpen && !isOpen(ballot)) { res.status(409).json({ error: 'Voting is closed for this award' }); return null; }
-    const season = await db.prepare('SELECT * FROM seasons WHERE id = ?').get(sid);
-    return { sid, key, seat, season, ballot };
+    const teamIds = await rosterTeams(req.userId, sid, seat);
+    return { sid, key, seat, season, ballot, teamIds };
   }
 
   app.get('/api/manager/voting/:seasonId/:awardKey/candidates', viewer, async (req, res) => {
@@ -434,13 +464,20 @@ function register(app, { db, requireOwner, requirePlayer }) {
     const candidate = matches.find(c => !type || c.candidate_type === type);
     if (!candidate) return res.status(400).json({ error: 'That player is not among your eligible top five candidates' });
     if (!candidate.can_vote) return res.status(403).json({ error: 'You cannot vote for a player on your own team' });
-    const inserted = await db.prepare(`
+    const inserted = await db.transaction(async tx => {
+      const ballot = await tx.prepare('SELECT is_open, min_gp_override, closes_at_override FROM award_ballots WHERE season_id = ? AND award_key = ? FOR UPDATE').get(ctx.sid, ctx.key);
+      const defaults = await tx.prepare('SELECT min_gp, closes_at FROM award_vote_defaults WHERE season_id = ?').get(ctx.sid) || { min_gp: 0, closes_at: null };
+      if (!ballot || !isOpen(effective(ballot, defaults))) return { closed: true };
+      const vote = await tx.prepare(`
       INSERT INTO award_votes (season_id, award_key, voter_user_id, voter_team_id, player_name, candidate_type)
       VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT (season_id, award_key, voter_user_id) DO NOTHING
       RETURNING id
-    `).get(ctx.sid, ctx.key, req.userId, ctx.seat ? ctx.seat.team_id : null, candidate.player_name, candidate.candidate_type);
-    if (!inserted) return res.status(409).json({ error: 'You already voted for this award. Ask an admin to remove your vote to vote again.' });
+    `).get(ctx.sid, ctx.key, req.userId, ctx.teamIds[0] || null, candidate.player_name, candidate.candidate_type);
+      return { vote };
+    });
+    if (inserted.closed) return res.status(409).json({ error: 'Voting is closed for this award' });
+    if (!inserted.vote) return res.status(409).json({ error: 'You already voted for this award. Ask an admin to remove your vote to vote again.' });
     res.json({ ok: true, player_name: candidate.player_name, candidate_type: candidate.candidate_type });
   });
 
@@ -565,6 +602,36 @@ function register(app, { db, requireOwner, requirePlayer }) {
       await tx.prepare('DELETE FROM award_ballots WHERE season_id = ? AND award_key = ?').run(sid, req.params.awardKey);
     });
     res.json({ ok: true });
+  });
+
+  app.post('/api/admin/award-votes/season/:seasonId/finalize', requireOwner, async (req, res) => {
+    const sid = seasonId(req.params.seasonId);
+    if (!sid || !await db.prepare('SELECT id FROM seasons WHERE id = ?').get(sid)) {
+      return res.status(404).json({ error: 'Season not found' });
+    }
+    const result = await db.transaction(async tx => {
+      const ballots = await tx.prepare(`UPDATE award_ballots SET is_open = 0
+        WHERE season_id = ? AND award_key = ANY(?) RETURNING award_key`).all(sid, VOTE_ORDER);
+      const votes = await tx.prepare(`SELECT award_key, player_name, COUNT(*) AS votes FROM award_votes
+        WHERE season_id = ? AND award_key = ANY(?) GROUP BY award_key, player_name`).all(sid, ballots.map(b => b.award_key));
+      const winners = [], noVotes = [];
+      for (const ballot of ballots) {
+        const tally = votes.filter(v => v.award_key === ballot.award_key);
+        if (!tally.length) { noVotes.push(ballot.award_key); continue; }
+        const total = tally.reduce((sum, v) => sum + Number(v.votes), 0);
+        const max = Math.max(...tally.map(v => Number(v.votes)));
+        const leaders = tally.filter(v => Number(v.votes) === max).sort((a, b) => a.player_name.localeCompare(b.player_name));
+        await tx.prepare('DELETE FROM season_awards WHERE season_id = ? AND award_key = ?').run(sid, ballot.award_key);
+        for (const leader of leaders) {
+          const percent = Math.round(1000 * Number(leader.votes) / total) / 10;
+          await tx.prepare('INSERT INTO season_awards (season_id, award_key, player_name, notes) VALUES (?, ?, ?, ?)')
+            .run(sid, ballot.award_key, leader.player_name, `${percent}% of votes`);
+          winners.push({ award_key: ballot.award_key, player_name: leader.player_name, votes: Number(leader.votes), total, percent });
+        }
+      }
+      return { winners, no_votes: noVotes, closed: ballots.length };
+    });
+    res.json({ ok: true, ...result });
   });
 
   app.post('/api/admin/award-votes/season/:seasonId/:awardKey/apply', requireOwner, async (req, res) => {

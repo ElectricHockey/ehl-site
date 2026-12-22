@@ -641,7 +641,7 @@ function renderPlayerAwards(awards) {
   }
 
   return Object.values(bySeason).sort((a, b) => b.sort - a.sort || b.id - a.id).map(s => `
-    <h3 style="font-size:0.88rem;text-transform:uppercase;letter-spacing:0.08em;color:#8b949e;margin:1.25rem 0 0.6rem;">${s.season_name}${s.league_type === LT_THREES ? " · 3's" : s.league_type === LT_SIXES ? " · 6's" : ''}</h3>
+    <h3 style="font-size:0.88rem;text-transform:uppercase;letter-spacing:0.08em;color:#8b949e;margin:1.25rem 0 0.6rem;">${escapePlayerHtml(s.season_name)}${s.league_type === LT_THREES ? " · 3's" : s.league_type === LT_SIXES ? " · 6's" : ''}</h3>
     <div style="display:flex;flex-wrap:wrap;gap:0.75rem;">
       ${s.awards.map(a => `
         <div style="background:#161b22;border:1px solid #30363d;border-radius:8px;padding:0.6rem 0.8rem;display:flex;align-items:center;gap:0.6rem;min-width:160px;max-width:220px;">
@@ -649,8 +649,8 @@ function renderPlayerAwards(awards) {
             ? `<img src="${a.award_image_url}" style="width:36px;height:36px;object-fit:contain;border-radius:4px;background:#21262d;flex-shrink:0;" alt="" />`
             : `<div style="width:36px;height:36px;flex-shrink:0;background:#21262d;border-radius:4px;display:flex;align-items:center;justify-content:center;font-size:1.2rem;">🏆</div>`}
           <div>
-            <div style="font-weight:700;font-size:0.85rem;color:#e6edf3;line-height:1.2;">${a.award_name}</div>
-            ${a.notes ? `<div style="font-size:0.74rem;color:#8b949e;">${a.notes}</div>` : ''}
+            <div style="font-weight:700;font-size:0.85rem;color:#e6edf3;line-height:1.2;">${escapePlayerHtml(a.award_name)}</div>
+            ${a.notes ? `<div style="font-size:0.74rem;color:#8b949e;">${escapePlayerHtml(a.notes)}</div>` : ''}
           </div>
         </div>
       `).join('')}

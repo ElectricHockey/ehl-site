@@ -197,6 +197,7 @@ function carouselSortGames(games, order, limit) {
       href: 'standings.html', label: 'Standings',
       children: [
         { href: 'standings.html', label: '🏒 Standings' },
+        { href: 'power-rankings.html', label: '📈 Power Rankings' },
         { href: 'playoffs.html', label: '🏆 Playoffs' },
       ],
     },
@@ -207,6 +208,7 @@ function carouselSortGames(games, order, limit) {
         { href: 'stats.html?view=rookies', label: '🌟 Rookie Watch' },
       ],
     },
+    { href: 'player-of-week.html', label: 'POTW' },
     {
       href: 'awards.html', label: 'Awards',
       children: [

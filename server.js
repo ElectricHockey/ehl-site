@@ -16,10 +16,13 @@ const EA_STATS_MAP = require('./ea-stats-map');
 const eaPenaltyShotStats = require('./public/ea-penalty-shot');
 const GameRating = require('./public/game-rating');
 const { swapSeasonTeam, TeamSwapError } = require('./season-team-swap');
+const { removeSeasonTeam, SeasonTeamRemovalError } = require('./season-team-removal');
 const { buildSeriesGameSlots, normalizeSlots } = require('./playoff-schedule');
 const { numberSeriesGames, assignSeriesNumber } = require('./playoff-series-games');
 const { pairWinners } = require('./public/playoff-seeding');
 const { rookieEligibility } = require('./rookie-eligibility');
+const { calculatePowerRankings } = require('./power-rankings');
+const { calculatePlayerOfWeek } = require('./player-of-week');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -543,21 +546,33 @@ function adminSessionForRequest(req) {
   return isLocalDevAdminSession(session) && !isLocalDevAutoAdminRequest(req) ? null : session;
 }
 
-function requireAdmin(req, res, next) {
+async function currentAdminSession(req) {
   let session = adminSessionForRequest(req);
   if (!session) session = getLocalDevAdminSession(req);
-  if (!session) return res.status(401).json({ error: 'Admin access required' });
-  req.adminSession = session;
-  next();
+  if (!session || isLocalDevAdminSession(session)) return session;
+  const user = await db.prepare('SELECT role, discord_id FROM users WHERE id = ?').get(session.userId);
+  if (!user) return null;
+  const role = isOwnerUser(user) ? 'owner' : (user.role === 'game_admin' ? 'game_admin' : null);
+  return role === session.role ? session : null;
 }
 
-function requireOwner(req, res, next) {
-  let session = adminSessionForRequest(req);
-  if (!session) session = getLocalDevAdminSession(req);
-  if (!session || session.role !== 'owner')
-    return res.status(403).json({ error: 'Owner access required' });
-  req.adminSession = session;
-  next();
+async function requireAdmin(req, res, next) {
+  try {
+    const session = await currentAdminSession(req);
+    if (!session) return res.status(401).json({ error: 'Admin access required' });
+    req.adminSession = session;
+    next();
+  } catch (err) { next(err); }
+}
+
+async function requireOwner(req, res, next) {
+  try {
+    const session = await currentAdminSession(req);
+    if (!session || session.role !== 'owner')
+      return res.status(403).json({ error: 'Owner access required' });
+    req.adminSession = session;
+    next();
+  } catch (err) { next(err); }
 }
 
 function requirePlayer(req, res, next) {
@@ -633,8 +648,13 @@ app.get('/api/auth/status', async (req, res) => {
 // ── Player registration & login ────────────────────────────────────────────
 
 app.post('/api/players/register', async (req, res) => {
-  const { username, platform, email, position, discord, discord_id } = req.body;
-  console.log('[auth] register attempt:', { username, discord, discord_id: discord_id ? discord_id.slice(0, 6) + '…' : null });
+  const { username, platform, email, position, discord_token } = req.body;
+  const discordLink = _verifyPayload(discord_token);
+  if (!discordLink || discordLink.purpose !== 'discord_registration' || !discordLink.discord_id || !discordLink.discord) {
+    return res.status(400).json({ error: 'Discord connection expired or invalid. Please connect with Discord again.' });
+  }
+  const { discord, discord_id } = discordLink;
+  console.log('[auth] register attempt:', { username, discord, discord_id: discord_id.slice(0, 6) + '…' });
   if (!username || !username.trim()) return res.status(400).json({ error: 'Username (gamertag) is required' });
   if (!discord || !discord.trim()) return res.status(400).json({ error: 'Discord account is required. Please connect with Discord.' });
   if (!discord_id) return res.status(400).json({ error: 'Discord account must be verified via OAuth. Please connect with Discord.' });
@@ -644,33 +664,27 @@ app.post('/api/players/register', async (req, res) => {
   if (existing) return res.status(409).json({ error: 'That gamertag is already registered' });
   const existingDiscord = await db.prepare('SELECT id FROM users WHERE discord_id = ?').get(discord_id);
   if (existingDiscord) return res.status(409).json({ error: 'That Discord account is already linked to another user. Please sign in instead.' });
-  const r = await db.prepare('INSERT INTO users (username, platform, email, position, discord, discord_id) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(username.trim(), plat, email ? email.trim() : null, pos, discord.trim(), discord_id);
-
-  // Try to merge with an existing custom-added player whose discord_id matches.
-  // This links their user account to the existing roster spot instead of creating a fresh record.
+  let userId;
   let playerId;
   let merged = false;
-  if (discord_id) {
-    const candidate = await db.prepare(
-      'SELECT id FROM players WHERE discord_id = ? AND user_id IS NULL LIMIT 1'
-    ).get(discord_id);
-    if (candidate) {
-      await db.prepare('UPDATE players SET user_id=?, name=?, position=COALESCE(?,position), discord=COALESCE(?,discord) WHERE id=?')
-        .run(r.lastInsertRowid, username.trim(), pos || null, (discord && discord.trim()) ? discord.trim() : null, candidate.id);
-      playerId = candidate.id;
-      merged = true;
+  await db.transaction(async tx => {
+    const r = await tx.prepare('INSERT INTO users (username, platform, email, position, discord, discord_id) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(username.trim(), plat, email ? email.trim() : null, pos, discord.trim(), discord_id);
+    userId = r.lastInsertRowid;
+    playerId = await require('./pending-staff-roles').linkVerifiedDiscordPlayer(tx, {
+      userId, discordId: discord_id, discordName: discord.trim(), username: username.trim(), position: pos, isOwnerUser,
+    });
+    merged = !!playerId;
+    if (!merged) {
+      const pr = await tx.prepare('INSERT INTO players (name, user_id, is_rostered, position) VALUES (?, ?, 0, ?)')
+        .run(username.trim(), userId, pos);
+      playerId = pr.lastInsertRowid;
     }
-  }
-  if (!merged) {
-    const pr = await db.prepare('INSERT INTO players (name, user_id, is_rostered, position) VALUES (?, ?, 0, ?)')
-      .run(username.trim(), r.lastInsertRowid, pos);
-    playerId = pr.lastInsertRowid;
-  }
+  });
 
-  const token = _signPlayerToken(r.lastInsertRowid);
-  console.log('[auth] register success: user_id=', r.lastInsertRowid, 'merged=', merged);
-  res.status(201).json({ token, id: r.lastInsertRowid, username: username.trim(), platform: plat, position: pos, player_id: playerId, merged });
+  const token = _signPlayerToken(userId);
+  console.log('[auth] register success: user_id=', userId, 'merged=', merged);
+  res.status(201).json({ token, id: userId, username: username.trim(), platform: plat, position: pos, player_id: playerId, merged });
 });
 
 // Discord-based login: exchange a signed discord login token for a session.
@@ -3600,13 +3614,78 @@ app.get('/api/admin/unrostered-stats', requireOwner, async (req, res) => {
   res.json(rows);
 });
 
+async function loadPlayerOfWeekRows(seasonIds) {
+  if (!seasonIds.length) return [];
+  return db.prepare(`SELECT g.id AS game_id, g.date AS game_date, g.game_time, g.status AS game_status,
+    g.season_id, g.playoff_series_id, gps.*, t.name AS team_name,
+    t.logo_url AS team_logo_url, t.color1 AS team_color1, t.color2 AS team_color2
+    FROM games g
+    LEFT JOIN game_player_stats gps ON gps.game_id = g.id
+    LEFT JOIN teams t ON t.id = gps.team_id
+    WHERE g.season_id = ANY(?) AND g.status IN ('complete','forfeit') AND g.playoff_series_id IS NULL
+    ORDER BY g.date, g.game_time, g.id, gps.id`).all(seasonIds);
+}
+
+app.get('/api/player-of-week', async (req, res) => {
+  const id = req.query.season_id;
+  if (typeof id !== 'string' || !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) {
+    return res.status(400).json({ error: 'A valid season_id is required' });
+  }
+  try {
+    const season = await db.prepare(`SELECT s.id, s.is_playoff, s.parent_season_id, s.is_disabled, s.is_active,
+      p.season_id AS playoff_parent_id FROM seasons s LEFT JOIN playoffs p ON p.playoff_season_id = s.id
+      WHERE s.id = ?`).get(Number(id));
+    if (!season || season.is_disabled) return res.status(404).json({ error: 'Season not found' });
+    if (season.is_playoff || season.parent_season_id || season.playoff_parent_id) {
+      return res.status(400).json({ error: 'Player of the week is available for regular seasons only' });
+    }
+    const [rows, schedule] = await Promise.all([
+      loadPlayerOfWeekRows([season.id]),
+      season.is_active ? db.prepare(`SELECT MAX(date) AS last_date FROM games
+        WHERE season_id = ? AND status = 'scheduled' AND playoff_series_id IS NULL`).get(season.id) : null,
+    ]);
+    res.json({ season_id: season.id, weeks: calculatePlayerOfWeek(rows, new Date(), schedule && schedule.last_date) });
+  } catch (error) {
+    console.error('[player-of-week] Failed to calculate winners:', error);
+    res.status(500).json({ error: 'Unable to calculate player of the week' });
+  }
+});
+
+app.get('/api/power-rankings', async (req, res) => {
+  const rawId = req.query.season_id;
+  if (typeof rawId !== 'string' || !/^[1-9]\d*$/.test(rawId) || !Number.isSafeInteger(Number(rawId))) {
+    return res.status(400).json({ error: 'A valid season_id is required' });
+  }
+  try {
+    const season = await db.prepare(`SELECT s.id, s.name, s.is_playoff, s.parent_season_id, s.is_disabled, s.is_active,
+      p.season_id AS playoff_parent_id FROM seasons s LEFT JOIN playoffs p ON p.playoff_season_id = s.id
+      WHERE s.id = ?`).get(Number(rawId));
+    if (!season || season.is_disabled) return res.status(404).json({ error: 'Season not found' });
+    if (season.is_playoff || season.parent_season_id || season.playoff_parent_id) {
+      return res.status(400).json({ error: 'Power rankings are available for regular seasons only' });
+    }
+    const [games, teams, schedule] = await Promise.all([
+      db.prepare(`SELECT id, date, game_time, status, home_team_id, away_team_id, home_score, away_score,
+        is_overtime, is_forfeit, forfeit_winner, playoff_series_id FROM games
+        WHERE season_id = ? AND status IN ('complete','forfeit') AND playoff_series_id IS NULL`).all(season.id),
+      db.prepare('SELECT id, name, logo_url, color1 FROM teams').all(),
+      season.is_active ? db.prepare(`SELECT MAX(date) AS last_date FROM games
+        WHERE season_id = ? AND status = 'scheduled' AND playoff_series_id IS NULL`).get(season.id) : null,
+    ]);
+    res.json({ season_id: season.id, weeks: calculatePowerRankings(games, teams, new Date(), schedule && schedule.last_date) });
+  } catch (error) {
+    console.error('[power-rankings] Failed to calculate rankings:', error);
+    res.status(500).json({ error: 'Unable to calculate power rankings' });
+  }
+});
+
 // ── Standings helper ───────────────────────────────────────────────────────
 
-async function calcStandings(seasonId) {
+async function calcStandings(seasonId, { includeSeasonTeams = false } = {}) {
   const filter = seasonId
     ? "SELECT * FROM games WHERE status IN ('complete','forfeit') AND season_id = ? ORDER BY date ASC, id ASC"
     : "SELECT * FROM games WHERE status IN ('complete','forfeit') ORDER BY date ASC, id ASC";
-  const [games, scheduledGames, confOverrides, allTeams, pimRows] = await Promise.all([
+  const [games, scheduledGames, confOverrides, allTeams, pimRows, seasonTeams] = await Promise.all([
     seasonId ? db.prepare(filter).all(seasonId) : db.prepare(filter).all(),
     seasonId
       ? db.prepare("SELECT home_team_id, away_team_id FROM games WHERE season_id = ? AND status = 'scheduled'").all(seasonId)
@@ -3624,6 +3703,15 @@ async function calcStandings(seasonId) {
            GROUP BY gps.team_id`
         ).all(seasonId)
       : Promise.resolve([]),
+    seasonId && includeSeasonTeams
+      ? db.prepare(`
+          SELECT home_team_id AS team_id FROM games WHERE season_id = ?
+          UNION SELECT away_team_id AS team_id FROM games WHERE season_id = ?
+          UNION SELECT team_id FROM season_team_conf WHERE season_id = ?
+          UNION SELECT team_id FROM season_rosters WHERE season_id = ?
+          UNION SELECT team_id FROM season_player_stats WHERE season_id = ?
+        `).all(seasonId, seasonId, seasonId, seasonId, seasonId)
+      : Promise.resolve([]),
   ]);
 
   // Count remaining (scheduled) games per team — needed for clinch math
@@ -3639,6 +3727,7 @@ async function calcStandings(seasonId) {
 
   const teamIds = new Set();
   for (const g of games) { teamIds.add(g.home_team_id); teamIds.add(g.away_team_id); }
+  for (const t of seasonTeams) if (t.team_id != null) teamIds.add(t.team_id);
   const teams = seasonId ? allTeams.filter(t => teamIds.has(t.id)) : allTeams;
   const stats = {};
   for (const t of teams) {
@@ -3743,7 +3832,7 @@ async function calcStandings(seasonId) {
 
   // ── NHL-style clinch indicators ────────────────────────────────────────
   // Compute if a playoff bracket or season playoff_cutoff is configured
-  if (seasonId && sorted.length > 0) {
+  if (seasonId && sorted.length > 0 && games.length > 0) {
     const pc = await db.prepare('SELECT teams_qualify FROM playoffs WHERE season_id = ?').get(seasonId);
     const seasonRow = await db.prepare('SELECT playoff_cutoff FROM seasons WHERE id = ?').get(seasonId);
     const cutoffRows = await db.prepare('SELECT scope, scope_name, cutoff FROM season_cutoffs WHERE season_id = ?').all(seasonId);
@@ -3995,7 +4084,7 @@ app.get('/api/standings', async (req, res) => {
   let teams;
   if (seasonId) {
     const [standings, pc, seasonRow, cutoffRows] = await Promise.all([
-      calcStandings(seasonId),
+      calcStandings(seasonId, { includeSeasonTeams: true }),
       db.prepare('SELECT teams_qualify FROM playoffs WHERE season_id = ?').get(seasonId),
       db.prepare('SELECT playoff_cutoff FROM seasons WHERE id = ?').get(seasonId),
       db.prepare('SELECT scope, scope_name, cutoff FROM season_cutoffs WHERE season_id = ?').all(seasonId),
@@ -4088,6 +4177,22 @@ app.post('/api/seasons/:id/teams', requireOwner, async (req, res) => {
     ON CONFLICT (season_id, team_id) DO NOTHING
   `).run(req.params.id, teamId, team.conference || '', team.division || '');
   res.json({ ok: true });
+});
+
+app.delete('/api/seasons/:id/teams/:teamId', requireOwner, async (req, res) => {
+  const seasonId = Number(req.params.id);
+  const teamId = Number(req.params.teamId);
+  if (![seasonId, teamId].every(n => Number.isSafeInteger(n) && n > 0)) {
+    return res.status(400).json({ error: 'Invalid season or team' });
+  }
+  try {
+    await db.transaction(tx => removeSeasonTeam(tx, seasonId, teamId));
+    res.json({ ok: true });
+  } catch (err) {
+    if (err instanceof SeasonTeamRemovalError) return res.status(err.status).json({ error: err.message });
+    console.error('[remove-season-team]', err);
+    res.status(500).json({ error: 'Could not remove team from season; no changes were saved.' });
+  }
 });
 
 // GET /api/seasons/:id/team-conf – return teams active in this season (games or manual assignment)
@@ -5191,10 +5296,9 @@ app.get('/api/discord/callback', async (req, res) => {
 
     // Auto-link an unlinked players record whose discord_id matches the authenticated Discord account.
     async function autoLinkPlayerByDiscord(userId, discordId, discordName) {
-      const unlinked = await db.prepare('SELECT id FROM players WHERE discord_id = ? AND user_id IS NULL LIMIT 1').get(discordId);
-      if (unlinked) {
-        await db.prepare('UPDATE players SET user_id = ?, discord = ? WHERE id = ?').run(userId, discordName, unlinked.id);
-      }
+      await db.transaction(async tx => {
+        await require('./pending-staff-roles').linkVerifiedDiscordPlayer(tx, { userId, discordId, discordName, isOwnerUser });
+      });
     }
 
     if (stateData.mode === 'player') {
@@ -5215,12 +5319,12 @@ app.get('/api/discord/callback', async (req, res) => {
         return res.redirect(`/dashboard.html?auth_token=${encodeURIComponent(authToken)}&auth_user=${userJson}`);
       } else {
         // No account found — redirect to registration with Discord info pre-filled
-        const linkToken = _signPayload({ discord_id, discord, exp: Date.now() + 10 * 60 * 1000 });
+        const linkToken = _signPayload({ discord_id, discord, purpose: 'discord_registration', exp: Date.now() + 10 * 60 * 1000 });
         return res.redirect(`/register.html?discord_token=${encodeURIComponent(linkToken)}&discord_username=${encodeURIComponent(discord)}&discord_new=1`);
       }
     } else {
       // Create a signed token for the registration page to pick up
-      const linkToken = _signPayload({ discord_id, discord, exp: Date.now() + 10 * 60 * 1000 });
+      const linkToken = _signPayload({ discord_id, discord, purpose: 'discord_registration', exp: Date.now() + 10 * 60 * 1000 });
       return res.redirect(`/register.html?discord_token=${encodeURIComponent(linkToken)}&discord_username=${encodeURIComponent(discord)}`);
     }
   } catch (err) {
@@ -5233,11 +5337,13 @@ app.get('/api/discord/callback', async (req, res) => {
 app.get('/api/discord/pending', async (req, res) => {
   const { token } = req.query;
   const pending = _verifyPayload(token);
-  if (!pending) return res.status(404).json({ error: 'Invalid or expired Discord link token' });
+  if (!pending || pending.purpose !== 'discord_registration' || !pending.discord_id || !pending.discord) return res.status(404).json({ error: 'Invalid or expired Discord link token' });
   res.json({ discord_id: pending.discord_id, discord: pending.discord });
 });
 
 // ── Game admin management (owner only) ────────────────────────────────────
+
+require('./pending-staff-roles').register(app, { db, requireOwner, isOwnerUser });
 
 // List users who are game admins
 app.get('/api/admin/game-admins', requireOwner, async (_req, res) => {
@@ -5279,9 +5385,34 @@ app.post('/api/admin/game-admins/:userId', requireOwner, async (req, res) => {
 app.delete('/api/admin/game-admins/:userId', requireOwner, async (req, res) => {
   const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.userId);
   if (!user) return res.status(404).json({ error: 'User not found' });
-  await db.prepare('UPDATE users SET role = NULL WHERE id = ?').run(user.id);
+  if (user.role !== 'game_admin' || isOwnerUser(user)) return res.status(400).json({ error: 'User is not a game admin' });
+  const updated = await db.prepare("UPDATE users SET role = NULL WHERE id = ? AND role = 'game_admin' RETURNING id").get(user.id);
+  if (!updated) return res.status(409).json({ error: 'User role changed; refresh and try again' });
   // With stateless tokens the old admin token will fail on next /api/auth/status
   // check because the DB role is re-verified.
+  res.json({ ok: true });
+});
+
+app.get('/api/admin/moderators', requireOwner, async (_req, res) => {
+  const moderators = await db.prepare("SELECT id, username, discord FROM users WHERE role = 'moderator' ORDER BY username").all();
+  res.json(moderators);
+});
+
+app.post('/api/admin/moderators/:userId', requireOwner, async (req, res) => {
+  const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.userId);
+  if (!user) return res.status(404).json({ error: 'User not found' });
+  if (isOwnerUser(user) || (user.role && user.role !== 'moderator')) return res.status(400).json({ error: 'User already has another role or voting access' });
+  const updated = await db.prepare("UPDATE users SET role = 'moderator' WHERE id = ? AND (role IS NULL OR role = 'moderator') RETURNING id").get(user.id);
+  if (!updated) return res.status(409).json({ error: 'User role changed; refresh and try again' });
+  res.json({ ok: true });
+});
+
+app.delete('/api/admin/moderators/:userId', requireOwner, async (req, res) => {
+  const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.userId);
+  if (!user) return res.status(404).json({ error: 'User not found' });
+  if (user.role !== 'moderator' || isOwnerUser(user)) return res.status(400).json({ error: 'User is not a moderator' });
+  const updated = await db.prepare("UPDATE users SET role = NULL WHERE id = ? AND role = 'moderator' RETURNING id").get(user.id);
+  if (!updated) return res.status(409).json({ error: 'User role changed; refresh and try again' });
   res.json({ ok: true });
 });
 
@@ -7528,7 +7659,7 @@ app.post('/api/admin/import-excel', requireOwner, excelUpload.single('file'), as
 });
 
 // ── Awards ─────────────────────────────────────────────────────────────────
-require('./award-voting').register(app, { db, requireOwner, requirePlayer });
+require('./award-voting').register(app, { db, requireOwner, requirePlayer, isOwnerUser });
 
 // GET /api/awards – list all award definitions
 app.get('/api/awards', async (_req, res) => {
@@ -7725,7 +7856,8 @@ app.get('/api/awards/season/:seasonId', async (req, res) => {
 });
 
 // GET /api/players/awards/:name – get all awards for a player
-app.get('/api/players/awards/:name', async (req, res) => {
+app.get('/api/players/awards/:name', async (req, res, next) => {
+  try {
   const awards = await db.prepare(`
     SELECT sa.season_id, sa.award_key, ${teamAwardNotesSql()}, sa.created_at,
       ad.name AS award_name, ad.description AS award_description,
@@ -7738,7 +7870,37 @@ app.get('/api/players/awards/:name', async (req, res) => {
     WHERE sa.player_name = ?
     ORDER BY s.sort_order DESC, ad.sort_order
   `).all(req.params.name);
-  res.json(awards);
+  const seasons = await db.prepare(`SELECT DISTINCT s.id, s.name, s.league_type, s.sort_order
+    FROM seasons s JOIN games g ON g.season_id = s.id
+    JOIN game_player_stats gps ON gps.game_id = g.id
+    LEFT JOIN playoffs p ON p.playoff_season_id = s.id
+    WHERE LOWER(BTRIM(gps.player_name)) = LOWER(BTRIM(?))
+      AND COALESCE(s.is_disabled, 0) = 0 AND COALESCE(s.is_playoff, 0) = 0
+      AND s.parent_season_id IS NULL AND p.season_id IS NULL
+      AND g.playoff_series_id IS NULL AND g.status IN ('complete','forfeit')`).all(req.params.name);
+  if (seasons.length) {
+    const rows = await loadPlayerOfWeekRows(seasons.map(s => s.id));
+    const name = req.params.name.trim().toLowerCase();
+    for (const season of seasons) {
+      const weeks = calculatePlayerOfWeek(rows.filter(row => row.season_id === season.id));
+      for (const week of weeks) {
+        if (week.provisional) continue;
+        for (const [position, winner] of Object.entries(week.winners)) {
+          if (winner && winner.player_name.trim().toLowerCase() === name) {
+            awards.push({ season_id: season.id, season_name: season.name, league_type: season.league_type,
+              season_sort_order: season.sort_order, award_key: `potw_${position}_${week.number}`,
+              award_name: `POTW Week ${week.number}`,
+              notes: position === 'forward' ? 'Forward' : position === 'defense' ? 'Defense' : 'Goalie',
+              award_image_url: null });
+          }
+        }
+      }
+    }
+  }
+    res.json(awards);
+  } catch (error) {
+    next(error);
+  }
 });
 
 // POST /api/admin/awards/season/:seasonId – set (upsert) award winner(s)

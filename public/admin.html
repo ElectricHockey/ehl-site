@@ -10,7 +10,7 @@
   <script src="notifications.js" defer></script>
   <script src="game-time.js?v=1" defer></script>
   <script src="game-stats-editor.js?v=local-time-1" defer></script>
-  <script src="admin.js?v=award-votes-5" defer></script>
+  <script src="admin.js?v=finalize-award-votes-1" defer></script>
   <style>
     #login-section { max-width:380px;margin:3rem auto;background:#161b22;border:1px solid #30363d;border-radius:10px;padding:2rem 2.5rem; }
     #login-section h2 { margin-bottom:1rem; }
@@ -273,6 +273,7 @@
               </select>
             </div>
             <button class="btn-secondary" onclick="addSelectedTeamToSeason()">Add to Season</button>
+            <span style="color:#8b949e;font-size:0.82rem;">Teams with games or other season history cannot be removed until those records are resolved.</span>
           </div>
           <table id="teams-table">
             <thead><tr><th>Logo</th><th>Colors</th><th>Name</th><th>Type</th><th>Conference</th><th>Division</th><th>EA Club ID</th><th>Owner</th><th>Action</th></tr></thead>
@@ -547,8 +548,9 @@
       <div id="admin-tab-game-admins" class="admin-section">
         <h2>Game Admins</h2>
         <p style="color:#8b949e;font-size:0.9rem;margin-bottom:1rem;">
-          Game admins can log in and enter game results and scores.
+          Game admins can enter game results and vote on awards in both leagues.
           They cannot manage teams, players, seasons, or site settings.
+          Unregistered players can be added as pending. Set their Discord ID in the Players tab so their role activates automatically when they connect that Discord account.
         </p>
 
         <!-- Add game admin form -->
@@ -564,6 +566,19 @@
         <!-- Current game admins list -->
         <h3 style="font-size:1rem;margin-bottom:0.5rem;">Current Game Admins</h3>
         <div id="game-admins-list"><p style="color:#8b949e;font-size:0.88rem;">Loading…</p></div>
+
+        <h2 style="margin-top:2rem;">Moderators</h2>
+        <p style="color:#8b949e;font-size:0.9rem;">Moderators can vote on awards in both leagues, but have no game admin or other admin permissions.</p>
+        <div class="form-section" style="max-width:420px;margin-bottom:1.5rem;">
+          <h3 style="margin-bottom:0.75rem;font-size:1rem;">Add Moderator</h3>
+          <input type="text" id="moderator-search" placeholder="Search by gamertag…" oninput="searchUsersForModerator()" />
+          <div id="moderator-search-results" style="margin-top:0.5rem;"></div>
+        </div>
+        <h3 style="font-size:1rem;margin-bottom:0.5rem;">Current Moderators</h3>
+        <div id="moderators-list"><p style="color:#8b949e;font-size:0.88rem;">Loading…</p></div>
+        <h3 style="font-size:1rem;margin:1.5rem 0 0.5rem;">Pending assignments</h3>
+        <p style="color:#8b949e;font-size:0.9rem;">Pending roles activate when the player connects the Discord ID set in the Players tab. Previously linked accounts can also be activated here.</p>
+        <div id="pending-staff-list">Loading…</div>
       </div>
 
       <!-- ── Import tab ────────────────────────────────────── -->
@@ -896,10 +911,11 @@
 
         <div id="award-votes-section" style="margin-bottom:2rem;">
           <h3 style="margin:0 0 0.25rem;">🗳️ Owner &amp; GM Voting</h3>
-          <p style="color:#8b949e;font-size:0.83rem;margin:0 0 0.75rem;">Open votes for this season so owners and GMs can vote from the Manager panel (active season only). Apply the top vote-getter as the award winner when done.</p>
+          <p style="color:#8b949e;font-size:0.83rem;margin:0 0 0.75rem;">Open votes for the selected season, then close and apply all results when voting is complete.</p>
           <div style="margin-bottom:0.75rem;display:flex;gap:0.5rem;flex-wrap:wrap;">
             <button onclick="setAwardBallot('all', true)">Open all votes</button>
             <button onclick="setAwardBallot('all', false)">Close all votes</button>
+            <button onclick="finalizeAwardVotes()">End voting &amp; apply all winners</button>
             <button onclick="loadAwardVotes()">Refresh</button>
           </div>
           <div id="award-votes-body"></div>

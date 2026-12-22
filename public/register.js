@@ -1,4 +1,5 @@
 const API = '/api';
+let discordRegistrationToken = '';
 
 function getPlayerToken() { return localStorage.getItem('ehl_player_token') || ''; }
 function setPlayerToken(t) { localStorage.setItem('ehl_player_token', t); }
@@ -42,6 +43,7 @@ function applyDiscordLink(username, discordId) {
 }
 
 function resetDiscordLink() {
+  discordRegistrationToken = '';
   document.getElementById('reg-discord').value    = '';
   document.getElementById('reg-discord-id').value = '';
   document.getElementById('discord-unlinked').style.display = '';
@@ -138,6 +140,7 @@ function resetDiscordLink() {
     const pendRes = await fetch(`${API}/discord/pending?token=${encodeURIComponent(discordToken)}`).catch(() => null);
     if (pendRes && pendRes.ok) {
       const { discord_id, discord } = await pendRes.json();
+      discordRegistrationToken = discordToken;
       applyDiscordLink(discord, discord_id);
     }
     // If discord_new flag set, show helpful message
@@ -173,13 +176,12 @@ document.getElementById('register-form').addEventListener('submit', async e => {
   const email      = document.getElementById('reg-email').value.trim();
   const position   = document.getElementById('reg-position').value;
   const discord    = document.getElementById('reg-discord').value.trim();
-  const discord_id = document.getElementById('reg-discord-id').value.trim() || null;
   if (!position) { err.textContent = 'Please select your position'; err.style.display = ''; return; }
-  if (!discord) { err.textContent = 'Please connect your Discord account before registering'; err.style.display = ''; return; }
+  if (!discord || !discordRegistrationToken) { err.textContent = 'Please connect your Discord account before registering'; err.style.display = ''; return; }
   try {
     const res = await fetch(`${API}/players/register`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, platform, position, discord, discord_id, email: email || undefined }),
+      body: JSON.stringify({ username, platform, position, discord_token: discordRegistrationToken, email: email || undefined }),
     });
     let data;
     try { data = await res.json(); } catch { data = { error: 'Server returned an unexpected response' }; }

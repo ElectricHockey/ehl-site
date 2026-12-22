@@ -8,6 +8,29 @@ const server = fs.readFileSync(require.resolve('../server.js'), 'utf8');
 const admin = fs.readFileSync(require.resolve('../public/admin.js'), 'utf8');
 const connectionString = process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.POSTGRES_URL_NON_POOLING;
 
+test('bulk finalize refreshes the selected awards grid with vote percentage', async () => {
+  const grid = { innerHTML: '' };
+  let request, refreshes = 0;
+  const ctx = vm.createContext({
+    API: '/api', awardsTabData: {
+      currentSeasonId: 7, awardDefs: [{ key: 'hart', name: 'Hart', description: 'MVP' }],
+      seasonWinners: [{ award_key: 'hart', player_name: 'Winner', notes: '66.7% of votes' }],
+      teamAwards: [],
+    },
+    document: { getElementById: () => grid }, escAttr: s => String(s ?? ''),
+    confirm: () => true, showStatus() {},
+    awardVoteRequest: async (...args) => { request = args; return { closed: 1, winners: [{}], no_votes: [] }; },
+    loadAwardsTab: async () => { refreshes++; },
+  });
+  vm.runInContext(admin.slice(admin.indexOf('async function finalizeAwardVotes()'), admin.indexOf('function openAwardModal(')), ctx);
+  await ctx.finalizeAwardVotes();
+  assert.equal(request[0], '/api/admin/award-votes/season/7/finalize');
+  assert.equal(refreshes, 1);
+  ctx.renderAwardsGrid();
+  assert.match(grid.innerHTML, /Winner/);
+  assert.match(grid.innerHTML, /66\.7% of votes/);
+});
+
 test('player list includes stats-only names, searches and pages without duplicating names', async () => {
   const nodes = {
     'admin-player-search': { value: '' }, 'admin-player-limit': { value: '10' },

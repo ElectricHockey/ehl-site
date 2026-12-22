@@ -591,7 +591,9 @@ function renderTeamSeasonSelector() {
 // ── Team awards renderer ───────────────────────────────────────────
 function renderTeamAwards() {
   if (!_teamAwards) return '<p style="color:#8b949e;padding:1rem 0;">Loading awards…</p>';
-  const playerAwards = (_teamAwards.playerAwards || []).filter(a => !_teamLeagueType || a.league_type === _teamLeagueType);
+  const playerAwards = (_teamAwards.playerAwards || []).filter(a =>
+    (!_teamLeagueType || a.league_type === _teamLeagueType) &&
+    a.award_key !== 'champion' && a.award_key !== 'presidents_trophy');
   const teamAwards = (_teamAwards.teamAwards || []).filter(a => !_teamLeagueType || a.league_type === _teamLeagueType);
   if (playerAwards.length === 0 && teamAwards.length === 0)
     return '<p style="color:#8b949e;padding:1.5rem 0;">No awards on file for this team.</p>';

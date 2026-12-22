@@ -24,7 +24,7 @@
   }
   function render() {
     if (!token && !headers['X-Admin-Token']) { root.innerHTML = '<p class="mgr-empty">Log in through the Player Portal to use the Manager panel.</p>'; return; }
-    if (!data.eligible) { root.innerHTML = '<p class="mgr-empty">The Manager panel is only available to owners and GMs of an active season.</p>'; return; }
+    if (!data.eligible) { root.innerHTML = '<p class="mgr-empty">Award voting is available to season owners and GMs, game admins, and moderators.</p>'; return; }
     const leagues = ['threes', 'sixes', 'other'].filter(key => data.ballots.some(b => leagueKey(b) === key));
     if (!leagues.includes(selectedLeague)) {
       const preferred = localStorage.getItem('ehl_league_type');
@@ -34,7 +34,7 @@
     const selector = leagues.length > 1 ? `<div class="mgr-leagues" role="group" aria-label="Voting league"><span>Voting league</span>${leagues.map(key =>
       `<button type="button" data-league="${key}" aria-pressed="${key === selectedLeague}">${leagueName(key)}</button>`).join('')}</div>` : '';
     root.innerHTML = selector + '<button data-refresh-votes>Refresh voting status</button>' + (visible.length ? visible.map(b => `
-      <h2>${esc(b.season_name)} <small style="color:#8b949e;font-weight:400;">${data.is_admin ? `— Admin${b.team_name ? ` · ${esc(b.team_name)}` : ''}` : `— ${esc(b.team_name || '')} (${b.role === 'owner' ? 'Owner' : 'GM'})`}</small></h2>
+      <h2>${esc(b.season_name)} <small style="color:#8b949e;font-weight:400;">— ${esc(({ owner: 'Owner', gm: 'GM', admin: 'Admin', game_admin: 'Game Admin', moderator: 'Moderator' })[b.role] || b.role)}${b.team_name ? ` · ${esc(b.team_name)}` : ''}</small></h2>
       ${b.awards.map(a => card(b, a)).join('') || '<p class="mgr-empty">No votes set up for this season.</p>'}
     `).join('') : '<p class="mgr-empty">There are no award votes open yet. Check back after the admin sets them up.</p>');
   }

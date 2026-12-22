@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Power Rankings – EHL</title>
+  <link rel="stylesheet" href="style.css?v=mobile-5" />
+  <script src="nav.js?v=mobile-5" defer></script>
+  <script src="notifications.js" defer></script>
+  <script src="season-selector.js" defer></script>
+  <script src="power-rankings.js" defer></script>
+  <style>
+    .rank-controls { display:flex; flex-wrap:wrap; align-items:center; gap:1rem; }
+    .rank-week { display:flex; align-items:center; gap:.5rem; color:#8b949e; font-size:.85rem; }
+    .rank-week select { background:#161b22; color:#e6edf3; border:1px solid #30363d; border-radius:6px; padding:.3rem .6rem; }
+    .rank-table-wrap { overflow-x:auto; }
+    .rank-table { width:100%; min-width:440px; border-collapse:collapse; text-align:left; }
+    .rank-table th, .rank-table td { padding:.75rem .6rem; border-bottom:1px solid #30363d; }
+    .rank-table th { color:#8b949e; font-size:.78rem; }
+    .rank-table td { font-size:.9rem; }
+    .rank-table tbody tr { background-color:rgba(22,27,34,.75); background-image:linear-gradient(90deg,rgba(var(--c1),.28),transparent 50%); }
+    .rank-table tbody tr:nth-child(even) { background-color:rgba(10,14,20,.85); }
+    .rank-table tbody tr:hover { background-color:rgba(33,38,45,.95); background-image:linear-gradient(90deg,rgba(var(--c1),.42),transparent 50%); }
+    .rank-team { display:flex; align-items:center; gap:.6rem; min-width:140px; }
+    .rank-team img { width:32px; height:32px; object-fit:contain; }
+    .rank-up { color:#3fb950; font-weight:700; }
+    .rank-down { color:#f85149; font-weight:700; }
+    .rank-neutral { color:#8b949e; }
+    .rank-note { color:#8b949e; font-size:.82rem; line-height:1.5; margin-top:1rem; }
+  </style>
+</head>
+<body>
+  <nav>
+    <a href="index.html" class="brand"><img src="/api/site-logo" alt="EHL" class="brand-logo" width="46" height="46" /></a>
+    <a href="index.html">Home</a><a href="schedule.html">Schedule</a>
+    <a href="standings.html" class="active">Standings</a>
+    <a href="stats.html">Stats</a><a href="records.html">Records</a><a href="players.html">Players</a>
+    <a href="admin.html" id="nav-admin-link" style="display:none">Admin</a>
+    <a href="register.html" class="nav-portal">Player Portal</a>
+  </nav>
+  <main class="container page-shell">
+    <div class="page-header">
+      <div class="page-eyebrow">Season Race</div>
+      <h1>Power Rankings</h1>
+      <div class="rank-controls">
+        <div id="season-selector-container"></div>
+        <label class="rank-week" for="rank-week-select">Week:
+          <select id="rank-week-select" disabled><option>No weeks available</option></select>
+        </label>
+      </div>
+    </div>
+    <div id="rankings-root" class="surface-card" style="padding:1rem 1.1rem" aria-live="polite">
+      <p class="loading">Loading power rankings…</p>
+    </div>
+    <p class="rank-note">Regular season only. Weeks run Monday–Sunday in Eastern time. Rankings combine season points percentage (60%), points percentage in the last five games (30%), and goal differential per game (10%). Teams enter after their first completed game. Results are recalculated if games are corrected.</p>
+  </main>
+</body>
+</html>

@@ -200,6 +200,8 @@ function showAdminPanel(role, username) {
     loadRegPlayers();
     loadAdminPlayoffs();
     loadGameAdmins();
+    loadModerators();
+    loadPendingStaffRoles();
     loadNameChangeRequests();
     showAdminTab('seasons');
     _refreshAdminGlobalSearchIfActive();
@@ -219,6 +221,7 @@ function showAdminTab(name) {
   if (name === 'roster') loadRosterLimits();
   if (name === 'records-settings') loadRecordsSettings();
   if (name === 'awards') loadAwardsTab();
+  if (name === 'game-admins') loadPendingStaffRoles();
   _refreshAdminGlobalSearchIfActive();
 }
 
@@ -404,16 +407,17 @@ async function loadGameAdmins() {
 }
 
 let _searchTimeout = null;
+let _adminSearchId = 0;
 async function searchUsersForAdmin() {
   clearTimeout(_searchTimeout);
+  const requestId = ++_adminSearchId;
   _searchTimeout = setTimeout(async () => {
     const q = document.getElementById('game-admin-search').value.trim();
     const resultsEl = document.getElementById('game-admin-search-results');
     if (!q) { resultsEl.innerHTML = ''; return; }
     try {
-      const res = await fetch(`${API}/admin/users/search?q=${encodeURIComponent(q)}`, { headers: adminHeaders() });
-      const users = await res.json();
-      if (!users.length) { resultsEl.innerHTML = '<p style="color:#8b949e;font-size:0.85rem;">No users found.</p>'; return; }
+      const [users, players] = await searchStaffCandidates(q);
+      if (requestId !== _adminSearchId) return;
       resultsEl.innerHTML = users.map(u => {
         const isAdmin = u.role === 'game_admin';
         const btnLabel = isAdmin ? 'Already admin' : 'Add as game admin';
@@ -429,7 +433,9 @@ async function searchUsersForAdmin() {
           </button>
         </div>`;
       }).join('');
-    } catch { resultsEl.innerHTML = '<p style="color:#f85149;font-size:0.85rem;">Search failed.</p>'; }
+      appendPendingCandidates(resultsEl, players, 'game_admin');
+      if (!users.length && !players.length) resultsEl.textContent = 'No players or users found.';
+    } catch { if (requestId === _adminSearchId) resultsEl.innerHTML = '<p style="color:#f85149;font-size:0.85rem;">Search failed.</p>'; }
   }, 300);
 }
 
@@ -440,6 +446,7 @@ async function promoteGameAdmin(userId, username) {
     document.getElementById('game-admin-search').value = '';
     document.getElementById('game-admin-search-results').innerHTML = '';
     await loadGameAdmins();
+    await loadModerators();
   } else {
     const err = await res.json().catch(() => ({}));
     alert(err.error || 'Failed to promote user');
@@ -451,6 +458,172 @@ async function demoteGameAdmin(userId, username) {
   const res = await fetch(`${API}/admin/game-admins/${userId}`, { method: 'DELETE', headers: adminHeaders() });
   if (res.ok) { await loadGameAdmins(); }
   else { const err = await res.json().catch(() => ({})); alert(err.error || 'Failed to remove game admin'); }
+}
+
+async function loadModerators() {
+  const container = document.getElementById('moderators-list');
+  if (!container) return;
+  try {
+    const res = await fetch(`${API}/admin/moderators`, { headers: adminHeaders() });
+    if (!res.ok) throw new Error('Failed to load moderators');
+    const users = await res.json();
+    container.replaceChildren();
+    if (!users.length) { container.textContent = 'No moderators yet.'; return; }
+    users.forEach(user => {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:0.5rem;padding:0.4rem 0;max-width:500px;';
+      const name = document.createElement('span');
+      name.style.flex = '1';
+      name.textContent = user.username;
+      const button = document.createElement('button');
+      button.textContent = 'Remove';
+      button.addEventListener('click', () => changeModerator(user, false));
+      row.append(name, button);
+      container.appendChild(row);
+    });
+  } catch {
+    container.textContent = 'Failed to load moderators.';
+  }
+}
+
+let moderatorSearchTimeout;
+let moderatorSearchId = 0;
+function searchUsersForModerator() {
+  clearTimeout(moderatorSearchTimeout);
+  const requestId = ++moderatorSearchId;
+  const input = document.getElementById('moderator-search');
+  const results = document.getElementById('moderator-search-results');
+  const q = input.value.trim();
+  if (!q) { results.replaceChildren(); return; }
+  moderatorSearchTimeout = setTimeout(async () => {
+    try {
+      const [users, players] = await searchStaffCandidates(q);
+      if (requestId !== moderatorSearchId) return;
+      results.replaceChildren();
+      users.forEach(user => {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;align-items:center;gap:0.5rem;padding:0.3rem 0;';
+        const name = document.createElement('span');
+        name.style.flex = '1';
+        name.textContent = user.username;
+        const button = document.createElement('button');
+        button.disabled = user.role === 'moderator' || user.role === 'game_admin';
+        button.textContent = user.role === 'moderator' ? 'Already moderator' : user.role === 'game_admin' ? 'Already game admin' : 'Add as moderator';
+        button.addEventListener('click', () => changeModerator(user, true));
+        row.append(name, button);
+        results.appendChild(row);
+      });
+      appendPendingCandidates(results, players, 'moderator');
+      if (!users.length && !players.length) results.textContent = 'No players or users found.';
+    } catch {
+      if (requestId === moderatorSearchId) results.textContent = 'Search failed.';
+    }
+  }, 300);
+}
+
+async function changeModerator(user, add) {
+  if (!confirm(`${add ? 'Make' : 'Remove'} "${user.username}" ${add ? 'a moderator' : 'as moderator'}?`)) return;
+  try {
+    const res = await fetch(`${API}/admin/moderators/${user.id}`, { method: add ? 'POST' : 'DELETE', headers: adminHeaders() });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to update moderator');
+    ++moderatorSearchId;
+    document.getElementById('moderator-search').value = '';
+    document.getElementById('moderator-search-results').replaceChildren();
+    await loadModerators();
+  } catch (err) {
+    alert(err.message || 'Failed to update moderator');
+  }
+}
+
+async function searchStaffCandidates(q) {
+  const query = encodeURIComponent(q);
+  const responses = await Promise.all([
+    fetch(`${API}/admin/users/search?q=${query}`, { headers: adminHeaders() }),
+    fetch(`${API}/admin/staff-players/search?q=${query}`, { headers: adminHeaders() }),
+  ]);
+  if (responses.some(res => !res.ok)) throw new Error('Search failed');
+  return Promise.all(responses.map(res => res.json()));
+}
+
+function appendPendingCandidates(container, players, role) {
+  players.forEach(player => {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;gap:0.5rem;padding:0.3rem 0;';
+    const name = document.createElement('span');
+    name.style.flex = '1';
+    const details = [player.team_name, player.discord, 'unregistered'];
+    if (player.role) details.push(`pending ${player.role === 'game_admin' ? 'game admin' : 'moderator'}`);
+    name.textContent = `${player.name} (${details.filter(Boolean).join(' · ')})`;
+    const button = document.createElement('button');
+    button.disabled = player.role === role;
+    button.textContent = player.role === role ? 'Already pending' : 'Add pending';
+    button.addEventListener('click', () => addPendingStaffRole(player, role));
+    row.append(name, button);
+    container.appendChild(row);
+  });
+}
+
+async function addPendingStaffRole(player, role) {
+  const label = role === 'game_admin' ? 'game admin' : 'moderator';
+  if (!confirm(`Add "${player.name}" as a pending ${label}? Their role activates when they connect the Discord ID set on their player profile.`)) return;
+  try {
+    const res = await fetch(`${API}/admin/pending-staff-roles/${player.id}`, {
+      method: 'POST', headers: adminJsonHeaders(), body: JSON.stringify({ role }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to add pending assignment');
+    document.getElementById('game-admin-search').value = '';
+    document.getElementById('moderator-search').value = '';
+    document.getElementById('game-admin-search-results').replaceChildren();
+    document.getElementById('moderator-search-results').replaceChildren();
+    ++_adminSearchId;
+    ++moderatorSearchId;
+    await loadPendingStaffRoles();
+  } catch (err) { alert(err.message || 'Failed to add pending assignment'); }
+}
+
+async function loadPendingStaffRoles() {
+  const container = document.getElementById('pending-staff-list');
+  if (!container) return;
+  try {
+    const res = await fetch(`${API}/admin/pending-staff-roles`, { headers: adminHeaders() });
+    if (!res.ok) throw new Error('Failed to load pending assignments');
+    const pending = await res.json();
+    container.replaceChildren();
+    if (!pending.length) { container.textContent = 'No pending assignments.'; return; }
+    pending.forEach(player => {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:0.5rem;padding:0.4rem 0;flex-wrap:wrap;';
+      const name = document.createElement('span');
+      name.style.flex = '1';
+      const state = player.username ? `linked to ${player.username}` : player.discord_id ? 'awaiting Discord connection' : 'add Discord ID in Players';
+      name.textContent = `${player.name} — ${player.role === 'game_admin' ? 'Game admin' : 'Moderator'} — ${state}`;
+      const activate = document.createElement('button');
+      activate.textContent = 'Activate';
+      activate.disabled = !player.username;
+      activate.addEventListener('click', () => changePendingStaffRole(player, true));
+      const remove = document.createElement('button');
+      remove.textContent = 'Remove';
+      remove.addEventListener('click', () => changePendingStaffRole(player, false));
+      row.append(name, activate, remove);
+      container.appendChild(row);
+    });
+  } catch { container.textContent = 'Failed to load pending assignments.'; }
+}
+
+async function changePendingStaffRole(player, activate) {
+  const question = activate
+    ? `Activate the ${player.role === 'game_admin' ? 'game admin' : 'moderator'} role for "${player.username}"?`
+    : `Remove the pending assignment for "${player.name}"?`;
+  if (!confirm(question)) return;
+  try {
+    const url = `${API}/admin/pending-staff-roles/${player.id}${activate ? '/activate' : ''}`;
+    const res = await fetch(url, { method: activate ? 'POST' : 'DELETE', headers: adminHeaders() });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to update pending assignment');
+    await Promise.all([loadPendingStaffRoles(), loadGameAdmins(), loadModerators()]);
+  } catch (err) { alert(err.message || 'Failed to update pending assignment'); }
 }
 
 // ── Seasons ───────────────────────────────────────────────────────────────
@@ -665,10 +838,13 @@ async function toggleSeasonDisabled(id, currentlyDisabled) {
 async function deleteSeason(id, isPlayoff) {
   const msg = isPlayoff
     ? 'Delete this playoff season? All games, stats, playoff brackets, and series will be permanently deleted.'
-    : 'Delete this season? All games and stats from this season will be permanently deleted.';
+    : 'Delete this season? Its games, stats, and linked playoff bracket and season will be permanently deleted.';
   if (!confirm(msg)) return;
-  await fetch(`${API}/seasons/${id}`, { method: 'DELETE', headers: adminHeaders() });
-  await loadSeasons(); await loadGames();
+  try {
+    const res = await fetch(`${API}/seasons/${id}`, { method: 'DELETE', headers: adminHeaders() });
+    if (!res.ok) { const err = await res.json().catch(() => ({})); throw new Error(err.error || 'Failed to delete season'); }
+    await loadSeasons(); await loadGames();
+  } catch (err) { alert(err.message || 'Failed to delete season'); }
 }
 
 async function managePlayoffLines(seasonId, seasonName) {
@@ -1023,19 +1199,27 @@ function colorSwatch(hex) {
   return `<span style="display:inline-block;width:18px;height:18px;border-radius:3px;background:${hex};border:1px solid #30363d;vertical-align:middle;" title="${hex}"></span>`;
 }
 
+function teamRemovalButton(teamId, seasonId) {
+  return seasonId
+    ? `<button class="btn-danger" onclick="removeTeamFromSeason(${teamId},${seasonId})">Remove</button>`
+    : `<button class="btn-danger" onclick="deleteTeam(${teamId})">Delete</button>`;
+}
+
 async function loadTeams() {
+  const seasonId = adminSeasonFilter;
   const res = await fetch(`${API}/teams`);
   const allTeams = await res.json();
   let seasonTeamIds = null;
-  if (adminSeasonFilter) {
+  if (seasonId) {
     // Fail closed: if this lookup fails, do not show all teams by mistake.
     seasonTeamIds = new Set();
     try {
-      const seasonTeamsRes = await fetch(`${API}/seasons/${adminSeasonFilter}/teams`, { headers: adminHeaders() });
+      const seasonTeamsRes = await fetch(`${API}/seasons/${seasonId}/teams`, { headers: adminHeaders() });
       if (seasonTeamsRes.ok) {
         const seasonTeams = await seasonTeamsRes.json();
         seasonTeamIds = new Set(seasonTeams.map(t => Number(t.id)));
       }
+      if (adminSeasonFilter !== seasonId) return;
     } catch { /* ignore */ }
   }
   // Filter teams table display by selected league; if a season is selected, show only that season's teams.
@@ -1070,7 +1254,7 @@ async function loadTeams() {
           <button class="btn-secondary" style="margin-left:0.3rem;padding:0.2rem 0.5rem;font-size:0.8rem;" onclick="changeLogo(${t.id})">Logo</button>
         </td>
         <td id="owner-cell-${t.id}" style="font-size:0.82rem;color:#8b949e;">—</td>
-        <td><button class="btn-danger" onclick="deleteTeam(${t.id})">Delete</button></td>
+        <td>${teamRemovalButton(t.id, seasonId)}</td>
       </tr>`).join('');
 
   if (seasonAddControls && seasonAddSelect) {
@@ -1493,9 +1677,22 @@ document.getElementById('team-form').addEventListener('submit', async e => {
 });
 
 async function deleteTeam(id) {
-  if (!confirm('Delete this team? Related players and games will also be removed.')) return;
-  await fetch(`${API}/teams/${id}`, { method: 'DELETE', headers: adminHeaders() });
-  await loadTeams(); await loadPlayers(); await loadGames(); await loadRegPlayers();
+  if (!confirm('Permanently delete this team from all seasons? Related players and games will also be deleted. This cannot be undone.')) return;
+  try {
+    const res = await fetch(`${API}/teams/${id}`, { method: 'DELETE', headers: adminHeaders() });
+    if (!res.ok) { const err = await res.json().catch(() => ({})); throw new Error(err.error || 'Failed to delete team'); }
+    await loadTeams(); await loadPlayers(); await loadGames(); await loadRegPlayers();
+  } catch (err) { alert(err.message || 'Failed to delete team'); }
+}
+
+async function removeTeamFromSeason(teamId, seasonId) {
+  const season = allSeasons.find(s => Number(s.id) === Number(seasonId));
+  if (!confirm(`Remove this team from ${season ? season.name : `season #${seasonId}`}? Its season roster assignments will also be removed. Games and history are protected.`)) return;
+  try {
+    const res = await fetch(`${API}/seasons/${seasonId}/teams/${teamId}`, { method: 'DELETE', headers: adminHeaders() });
+    if (!res.ok) { const err = await res.json().catch(() => ({})); throw new Error(err.error || 'Failed to remove team from season'); }
+    await loadTeams(); await loadPlayers(); await loadGames(); await loadRegPlayers(); await loadRoster();
+  } catch (err) { alert(err.message || 'Failed to remove team from season'); }
 }
 
 async function mergeTeams() {
@@ -2013,6 +2210,15 @@ async function loadGames() {
           <button class="btn-danger" style="margin-left:0.25rem;" onclick="deleteGame(${g.id})">Delete</button>
         </td>
       </tr>`).join('');
+}
+
+async function deleteGame(id) {
+  if (!confirm('Permanently delete this game and its statistics? This cannot be undone.')) return;
+  try {
+    const res = await fetch(`${API}/games/${id}`, { method: 'DELETE', headers: adminHeaders() });
+    if (!res.ok) { const err = await res.json().catch(() => ({})); throw new Error(err.error || 'Failed to delete game'); }
+    await loadGames();
+  } catch (err) { alert(err.message || 'Failed to delete game'); }
 }
 
 // ── Game Stats Editor (shared via game-stats-editor.js) ──────────────────────
@@ -3511,15 +3717,14 @@ async function loadAwardVotes() {
     const res = await fetch(`${API}/admin/award-votes/season/${sid}`, { headers: adminHeaders() });
     const d = await res.json();
     if (!res.ok) throw new Error(d.error || 'Failed to load votes');
-    const note = d.season.is_active ? '' : '<p style="color:#d29922;font-size:0.82rem;">This season is not active, so managers cannot vote on it.</p>';
-    body.innerHTML = note + `<div class="award-vote-rules" style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:center;margin-bottom:0.75rem;">
+    body.innerHTML = `<div class="award-vote-rules" style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:center;margin-bottom:0.75rem;">
       <strong>Default voting rules</strong>
       <label>Min games <input type="number" min="0" max="999" id="av-default-min" value="${d.defaults.min_gp}" style="width:4.5rem;"></label>
       <label>Auto-close <input type="datetime-local" id="av-default-close" value="${d.defaults.closes_at ? awardLocalInput(d.defaults.closes_at) : ''}"></label>
       <button onclick="saveAwardVoteDefaults()">Save defaults</button>
       <span style="color:#8b949e;font-size:0.82rem;">Blank individual fields use these defaults.</span>
     </div><p style="color:#8b949e;font-size:0.82rem;">${d.voter_count} owner/GM voter(s) with linked accounts.</p>` + d.awards.map(a => {
-      const tally = a.tally.map(t => `<li><strong>${escAttr(t.player_name)}</strong> — ${t.votes} ${t.voters.map(v => `<span style="color:#8b949e;">${escAttr(v.name)}${v.candidate_type === 'goalie' ? ' (Goalie)' : v.candidate_type === 'skater' ? ' (Skater)' : ''} <button onclick="removeAwardVote('${escAttr(a.key)}', ${Number(v.id)})">Remove vote</button></span>`).join(' ')}</li>`).join('');
+      const tally = a.tally.map(t => `<li><strong>${escAttr(t.player_name)}</strong> — ${t.votes} vote(s) (${a.vote_count ? Math.round(1000 * t.votes / a.vote_count) / 10 : 0}%) ${t.voters.map(v => `<span style="color:#8b949e;">${escAttr(v.name)}${v.candidate_type === 'goalie' ? ' (Goalie)' : v.candidate_type === 'skater' ? ' (Skater)' : ''} <button onclick="removeAwardVote('${escAttr(a.key)}', ${Number(v.id)})">Remove vote</button></span>`).join(' ')}</li>`).join('');
       const k = escAttr(a.key);
       return `<div style="background:#161b22;border:1px solid #30363d;border-radius:8px;padding:0.75rem 1rem;margin-bottom:0.6rem;">
         <div style="display:flex;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;align-items:center;">
@@ -3528,7 +3733,6 @@ async function loadAwardVotes() {
         </div>
         <div style="display:flex;gap:0.4rem;flex-wrap:wrap;margin:0.5rem 0;">
           ${a.has_ballot && a.is_open ? `<button onclick="setAwardBallot('${k}', false)">Close</button>` : `<button onclick="setAwardBallot('${k}', true)">${a.has_ballot ? 'Reopen' : 'Create &amp; open'}</button>`}
-          ${a.vote_count ? `<button onclick="applyAwardVotes('${k}')">Apply top vote-getter as winner</button>` : ''}
           ${a.has_ballot ? `<button onclick="removeAwardBallot('${k}')">Remove ballot</button>` : ''}
         </div>
         <div class="award-vote-rules" style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:center;margin-bottom:0.5rem;font-size:0.82rem;color:#8b949e;">
@@ -3595,11 +3799,15 @@ async function removeAwardBallot(key) {
   if (await awardVoteRequest(`${API}/admin/award-votes/season/${sid}/${key}`, 'DELETE', null, 'Vote removed')) loadAwardVotes();
 }
 
-async function applyAwardVotes(key) {
-  if (!confirm('Replace the current winner(s) of this award with the top vote-getter(s)?')) return;
+async function finalizeAwardVotes() {
+  if (!confirm('End all voting for this season and replace each voted award’s winner with its top vote-getter(s)? Ties share the award; awards without votes keep their current winners.')) return;
   const sid = awardsTabData.currentSeasonId;
-  const d = await awardVoteRequest(`${API}/admin/award-votes/season/${sid}/${key}/apply`, 'POST', null, 'Winner applied');
-  if (d) { showStatus(`Winner applied: ${d.winners.join(', ')}`); loadAwardsTab(); }
+  if (!sid) { showStatus('Select a season first', true); return; }
+  const d = await awardVoteRequest(`${API}/admin/award-votes/season/${sid}/finalize`, 'POST', null, 'Voting ended and winners applied');
+  if (d) {
+    showStatus(`Closed ${d.closed} ballot(s); applied ${d.winners.length} winner(s). ${d.no_votes.length} ballot(s) had no votes.`);
+    if (awardsTabData.currentSeasonId === sid) await loadAwardsTab();
+  }
 }
 
 function renderAwardsGrid() {

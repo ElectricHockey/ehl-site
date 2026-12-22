@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Player of the Week – EHL</title>
+  <link rel="stylesheet" href="style.css?v=mobile-5" />
+  <script src="nav.js?v=mobile-5" defer></script>
+  <script src="notifications.js" defer></script>
+  <script src="season-selector.js" defer></script>
+  <script src="player-of-week.js?v=2" defer></script>
+  <style>
+    .potw-controls { display:flex; flex-wrap:wrap; align-items:center; gap:1rem; }
+    .potw-week { display:flex; align-items:center; gap:.5rem; color:#8b949e; font-size:.85rem; }
+    .potw-week select { background:#161b22; color:#e6edf3; border:1px solid #30363d; border-radius:6px; padding:.3rem .6rem; }
+    .potw-cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:1rem; }
+    .potw-card { background:#161b22; border:1px solid #30363d; border-radius:8px; padding:1.2rem; }
+    .potw-card.potw-winner { background:linear-gradient(115deg,rgba(var(--team-color1),.38),rgba(var(--team-color2),.20) 65%,#161b22); }
+    .potw-card h2 { color:#8b949e; font-size:.85rem; text-transform:uppercase; margin:0 0 .7rem; }
+    .potw-card a { font-size:1.15rem; font-weight:700; }
+    .potw-person { display:flex; align-items:center; justify-content:space-between; gap:1rem; }
+    .potw-logo { width:64px; height:64px; object-fit:contain; flex-shrink:0; }
+    .potw-stats { font-size:.85rem; font-weight:600; line-height:1.5; margin-top:.5rem; }
+    .potw-detail, .potw-note { color:#8b949e; font-size:.85rem; line-height:1.5; margin-top:.6rem; }
+  </style>
+</head>
+<body>
+  <nav>
+    <a href="index.html" class="brand"><img src="/api/site-logo" alt="EHL" class="brand-logo" width="46" height="46" /></a>
+    <a href="index.html">Home</a><a href="schedule.html">Schedule</a><a href="standings.html">Standings</a>
+    <a href="stats.html">Stats</a><a href="players.html">Players</a>
+    <a href="admin.html" id="nav-admin-link" style="display:none">Admin</a>
+    <a href="register.html" class="nav-portal">Player Portal</a>
+  </nav>
+  <main class="container page-shell">
+    <div class="page-header">
+      <div class="page-eyebrow">Weekly honours</div>
+      <h1>Player of the Week</h1>
+      <div class="potw-controls">
+        <div id="season-selector-container"></div>
+        <label class="potw-week" for="potw-week">Week:
+          <select id="potw-week" disabled><option>No weeks available</option></select>
+        </label>
+      </div>
+    </div>
+    <div id="potw-root" class="surface-card" style="padding:1rem 1.1rem" aria-live="polite">
+      <p class="loading">Loading players of the week…</p>
+    </div>
+    <p class="potw-note">Regular season, Monday–Sunday Eastern time. Players need at least 3 games at the relevant position that week. Current-week results are provisional. Completed weekly winners appear on player profiles. Rankings use weighted game statistics; corrections can change past awards.</p>
+  </main>
+</body>
+</html>

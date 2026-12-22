@@ -45,7 +45,7 @@ const pool = new Pool({
 
 // Bump this whenever initSchema or seed data changes. The marker prevents every
 // serverless cold start from replaying dozens of already-applied DDL statements.
-const SCHEMA_VERSION = '2026-12-06.5';
+const SCHEMA_VERSION = '2026-12-06.6';
 // Use a different key from the legacy session lock, which can remain held by
 // a pooled backend after its client disconnects.
 const SCHEMA_LOCK_ID = 4540493;
@@ -281,6 +281,10 @@ async function initSchema() {
       is_rostered INTEGER DEFAULT 1,
       discord     TEXT,
       discord_id  TEXT
+    )`,
+    `CREATE TABLE IF NOT EXISTS pending_staff_roles (
+      player_id INTEGER PRIMARY KEY REFERENCES players(id) ON DELETE CASCADE,
+      role TEXT NOT NULL CHECK (role IN ('game_admin', 'moderator'))
     )`,
     `CREATE TABLE IF NOT EXISTS games (
       id                SERIAL PRIMARY KEY,

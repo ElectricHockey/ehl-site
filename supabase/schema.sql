@@ -76,6 +76,11 @@ CREATE TABLE IF NOT EXISTS players (
   discord_id  TEXT
 );
 
+CREATE TABLE IF NOT EXISTS pending_staff_roles (
+  player_id INTEGER PRIMARY KEY REFERENCES players(id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK (role IN ('game_admin', 'moderator'))
+);
+
 CREATE TABLE IF NOT EXISTS games (
   id                SERIAL PRIMARY KEY,
   home_team_id      INTEGER NOT NULL REFERENCES teams(id),
